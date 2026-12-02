@@ -71,6 +71,7 @@ cask "saffsanity/sill/sill", trusted: true
 cask "sentry-cli"
 cask "sf-symbols"
 cask "sloth"
+cask "tinyhand"
 cask "utm"
 cask "virtualbuddy"
 cask "visual-studio-code"
