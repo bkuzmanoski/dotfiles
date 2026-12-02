@@ -472,7 +472,7 @@ defaults_write NSGlobalDomain NSAppleMenuAllowedItems -array \
   -int 1936225652 \
   -int 1936483696 \
   -int 1936749167 \
-  -int 1937339251                                                              # Hide "Ask Siri" from context menus
+  -int 1937339251 # Hide "Ask Siri" from context menus
 defaults_write NSGlobalDomain NSAutomaticCapitalizationEnabled -bool false     #
 defaults_write NSGlobalDomain NSAutomaticPeriodSubstitutionEnabled -bool false # Don't add full stop with double space
 defaults_write NSGlobalDomain NSAutomaticSpellingCorrectionEnabled -bool false #
@@ -575,6 +575,11 @@ defaults_write com.superultra.Homerow auto-activate-mission-control -bool false 
 defaults_write com.superultra.Homerow non-search-shortcut -string "⌥⇧Space"     # Set Clicking keyboard shortcut to ⌥⇧␣
 defaults_write com.superultra.Homerow scroll-shortcut -string ""                # Disable Scrolling keyboard shortcut
 defaults_write com.superultra.Homerow show-menubar-icon -bool false             #
+
+defaults_write com.kamranahmed.tinyhand interactKey -string "off"
+defaults_write com.kamranahmed.tinyhand loginItemSetUp -bool true
+defaults_write com.kamranahmed.tinyhand shortcut.toggle -dict display -string "⌃⌥⇧⌘H" keyCode -int 4 modifiers -int 6912
+defaults_write com.kamranahmed.tinyhand showToolbar -bool false
 
 defaults_write org.mozilla.firefox NSUserKeyEquivalents -dict-add "Eyedropper" "\$@c"          # Map "Eyedropper" keyboard shortcut to ⇧⌘C
 defaults_write org.mozilla.firefox NSUserKeyEquivalents -dict-add "Web Developer Tools" "\$@i" # Map "Web Developer Tools" keyboard shortcut to ⇧⌘I
