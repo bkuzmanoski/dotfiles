@@ -501,7 +501,7 @@ struct SpaceIndicatorView: View {
           Text("\(index + 1)")
             .font(.subheadline)
             .fontWeight(space.isCurrent ? .medium : .regular)
-            .foregroundStyle(Color(.textColor))
+            .foregroundStyle(Color(.labelColor))
             .frame(width: 8)
 
           if !space.trackedApps.isEmpty {
