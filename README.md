@@ -50,18 +50,13 @@ Scripts to automate the setup of a new macOS installation with my preferred sett
 
   - 1Password
     - Settings
-      - General
-        - Set "Save new items in" to "Personal"
-        - Set "Show Quick Access" shortcut to ⌃⇧␣
-        - Clear "Autofill" shortcut
-      - Appearance → Set "Density" to "Compact"
+      - General → Set "Save new items in" to "Personal"
       - Security
         - Set "App unlock preset" to "Convenient"
         - Turn on "Use Universal Clipboard to copy to other devices"
+        - Turn on "Hold Option to toggle revealed fields"
       - Autofill → Turn on "macOS AutoFill"
-      - Developer
-        - Turn on "Show 1Password Developer experience"
-        - Turn on "Integrate with 1Password CLI"
+      - Developer → Turn on "Integrate with 1Password CLI"
 
   - Affinity
     - Set up studios: "Pixel", "Vector", "Retouching", "Colour Grading", "Compositing"
@@ -79,35 +74,7 @@ Scripts to automate the setup of a new macOS installation with my preferred sett
   - Claude
     - Settings
       - Cowork → Turn on "Dispatch"
-      - Claude in Chrome → Turn on "Enable Claude in Chrome"
-      - General → Turn on "Enable computer use"
       - Extensions → Install Figma connector
-
-  - CleanShot X
-    - Settings
-      - General → After capture
-        - Screenshot
-          - Turn off "Show Quick Access Overlay"
-          - Turn on "Copy file to clipboard"
-        -Recording
-          - Turn off "Show Quick Access Overlay"
-          - Turn on "Copy file to clipboard"
-          - Turn on "Save"
-      - Shortcuts
-        - General
-          - Clear "All-In-One" shortcut
-          - Set "Open Capture History" shortcut to ⇧⌘6
-        - Screenshots
-          - Set "Capture Area" shortcut to ⇧⌘2
-          - Set "Capture Fullscreen" shortcut to ⇧⌘1
-        - Screen Recording
-          - Set "Record Screen / Stop Recording" shortcut to ⇧⌘5
-        - OCR
-          - Set "Capture Text" shortcut to ⇧⌘4
-        - Annotate
-          - Set "Annotate Last Screenshot" shortcut to ⇧⌘3
-          - Clear "Save" shortcut
-          - Set "Save as" shortcut to ⌘S
 
   - CoreEQ
     - Create custom preset
@@ -118,45 +85,27 @@ Scripts to automate the setup of a new macOS installation with my preferred sett
       - Turn off "Flip objects while resizing"
       - Turn on "Invert Zoom Direction"
       - Nudge Amount… → Set "Big nudge" to 8px
-      - Turn off "Show Figma in Menu Bar"
 
   - Ghostty
     - Grant "Full Disk Access" permission
 
   - Google Chrome
     - Settings
-      - You and Google → Sync and Google services → Turn off "Make searches and browsing better"
-      - Privacy and security
-        - Ads privacy
-          - Turn off "Ad topics"
-          - Turn off "Site-suggested ads"
-          - Turn off "Ads measurement"
-        - Site settings
-          - Additional permissions → Web app installations → Select "Don't allow sites to install web apps on your device"
-          - Additional content settings → Third-party sign-in → Select "Block sign-in prompts from identity services"
-      - AI innovations → Gemini in Chrome
-        - Turn off "Show Gemini at the top of the browser"
-        - Turn off "Show Gemini in Mac menu bar and turn on keyboard shortcut"
+      - Privacy and security → Site settings
+        - Additional permissions → Web app installations → Select "Don't allow sites to install web apps on your device"
+        - Additional content settings → Third-party sign-in → Select "Block sign-in prompts from identity services"
       - Search engine → Manage search engines and site search → Set "Google Web" as default search engine
       - Downloads → Turn off "Show downloads when they're complete"
-      - System → Turn off "On-device AI"
-    - Flags
-      - [#lens-overlay-optimization-filter](chrome://flags/#lens-overlay-optimization-filter) → Set to "Disabled"
     - Grant "Screen & System Audio Recording" permission
 
   - Hammerspoon
-    - Settings → Turn on "Launch Hammerspoon at login"
     - Grant "Screen & System Audio Recording" and "Full Disk Access" permissions
 
   - Homerow
     - Settings → Turn on "Launch on login"
 
-  - IINA
-    - Settings → Utilities → Select "Set IINA as the Default Application…"
-
   - Mail
     - Set up sidebar favorites (see reference screenshot)
-    - Turn off "Show Mail Categories"
     - Settings
       - Junk Mail
         - Turn on "Enable junk mail filtering"
@@ -172,11 +121,7 @@ Scripts to automate the setup of a new macOS installation with my preferred sett
       - Script Commands → Add `~/.dotfiles/raycast` to "Script Folders"
 
   - RunCat Neo
-    - Settings
-      - General → Turn on "Launch at login"
-      - Metrics
-        - Turn off "Enable Storage Capacity Monitoring"
-        - Turn off "Enable Battery Status Monitoring"
+    - Settings → General → Turn on "Launch at login"
 
   - VS Code
     - Enable Settings Sync

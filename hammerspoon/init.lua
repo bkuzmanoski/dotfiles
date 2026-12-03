@@ -9,6 +9,7 @@ local settings = {
   hyperKey = { "control", "option", "shift", "command" }
 }
 
+hs.autoLaunch(true)
 hs.hotkey.setLogLevel("error")
 hs.logger.setGlobalLogLevel("error")
 hs.window.animationDuration = 0
