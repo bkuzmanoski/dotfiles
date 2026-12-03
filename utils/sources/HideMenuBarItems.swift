@@ -7,7 +7,7 @@ enum Configuration {
 }
 
 @MainActor
-final class MenuBarItemManager {
+final class MenuBarItemManager: NSObject {
   private enum SpacerPlacementMethod: CustomStringConvertible {
     case menuBarAgentPosition
     case measurement
@@ -56,13 +56,17 @@ final class MenuBarItemManager {
   private var hidingStatusItemLength: CGFloat? {
     // MenuBarAgent ignores a status item whose window is wider than half the display width.
     let length = ((NSScreen.screens.map(\.frame.width).min() ?? 0) / 2).rounded(.down)
-
     return length > 0 ? length : nil
   }
 
-  init() {
+  override init() {
+    super.init()
+
     boundaryStatusItem.behavior = .terminationOnRemoval
     boundaryStatusItem.button?.isEnabled = false
+    boundaryStatusItem.button?.alphaValue = 0.5
+    boundaryStatusItem.button?.target = self
+    boundaryStatusItem.button?.action = #selector(hideItems)
 
     self.screenParametersObservationTask = Task { [weak self] in
       for await _ in NotificationCenter.default.notifications(
@@ -98,9 +102,10 @@ final class MenuBarItemManager {
 
     boundaryStatusItem.length = NSStatusItem.variableLength
     boundaryStatusItem.button?.title = "􂉏"
+    boundaryStatusItem.button?.isEnabled = true
   }
 
-  func hideItems() {
+  @objc func hideItems() {
     hideItemsTask?.cancel()
 
     self.hideItemsTask = nil
@@ -111,6 +116,7 @@ final class MenuBarItemManager {
     }
 
     boundaryStatusItem.button?.title = ""
+    boundaryStatusItem.button?.isEnabled = false
 
     let spacerStatusItemCount = spacerStatusItemCount(forLength: hidingStatusItemLength)
 
