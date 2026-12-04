@@ -551,7 +551,7 @@ final class PassthroughHostingView<Content: View>: NSHostingView<Content> {
 }
 
 @MainActor
-final class StatusItemManager: NSObject {
+final class StatusItemManager {
   private static let missionControlBundleIdentifier = "com.apple.exposelauncher"
   private static let autosaveName = "SpaceIndicator"
 
@@ -563,7 +563,6 @@ final class StatusItemManager: NSObject {
 
   init(spaceIndicatorModel: SpaceIndicatorModel) {
     self.spaceIndicatorModel = spaceIndicatorModel
-    super.init()
 
     let spaceIndicatorView = SpaceIndicatorView(
       model: spaceIndicatorModel,

@@ -288,7 +288,7 @@ final class LabelView: NSView {
 }
 
 @MainActor
-final class LiveColorPreview: NSObject {
+final class LiveColorPreview {
   enum Error: Swift.Error, LocalizedError {
     case alreadyRunning
 
@@ -346,8 +346,6 @@ final class LiveColorPreview: NSObject {
 
     self.format = format
     self.window = window
-
-    super.init()
   }
 
   func start() throws {
