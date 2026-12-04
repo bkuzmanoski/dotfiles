@@ -1,4 +1,4 @@
-// Shared: PrivateFramework Spaces
+// Shared: CGError PrivateFramework Spaces
 
 import AppKit
 
@@ -115,7 +115,18 @@ struct SLPSEventRecord {
   }
 }
 
-struct SkyLightFramework {
+struct SkyLightFramework: Sendable {
+  enum Error: Swift.Error, LocalizedError {
+    case failedToCreateConnection(CGError)
+
+    var errorDescription: String? {
+      switch self {
+      case .failedToCreateConnection(let error):
+        "Failed to create window server connection: \(error.localizedDescription)"
+      }
+    }
+  }
+
   typealias NotifyProc =
     @convention(c) (
       _ eventType: UInt32,
@@ -124,84 +135,143 @@ struct SkyLightFramework {
       _ context: UnsafeMutableRawPointer?
     ) -> Void
 
-  private typealias SLSConnectionID = UInt32
-  private typealias SLSMainConnectionID = @convention(c) () -> SLSConnectionID
+  // A separate window server connection for off-main-thread calls, released on deinit. Some calls, such as window
+  // listing and capture, hold the connection lock while waiting for pending window changes to be applied. If they use
+  // the main connection, they can block the main thread from committing its next change for approximately 500 ms.
+  final class Connection: Sendable {
+    fileprivate let id: ConnectionID
+
+    private let slsReleaseConnection: SLSReleaseConnection
+
+    fileprivate init(id: ConnectionID, slsReleaseConnection: SLSReleaseConnection) {
+      self.id = id
+      self.slsReleaseConnection = slsReleaseConnection
+    }
+
+    deinit {
+      _ = slsReleaseConnection(id)
+    }
+  }
+
+  fileprivate typealias ConnectionID = UInt32
+  private typealias SLSMainConnectionID = @Sendable @convention(c) () -> ConnectionID
+  private typealias SLSNewConnection =
+    @Sendable @convention(c) (
+      _ reserved: CInt,
+      _ outConnectionID: UnsafeMutablePointer<ConnectionID>
+    ) -> CGError
+  fileprivate typealias SLSReleaseConnection = @Sendable @convention(c) (_ connectionID: ConnectionID) -> CGError
   private typealias SLSConnectionGetPID =
-    @convention(c) (
-      _ connectionID: SLSConnectionID,
+    @Sendable @convention(c) (
+      _ connectionID: ConnectionID,
       _ outPID: UnsafeMutablePointer<pid_t>
     ) -> CGError
   private typealias SLSFindWindowByGeometry =
-    @convention(c) (
-      _ connectionID: SLSConnectionID,
+    @Sendable @convention(c) (
+      _ connectionID: ConnectionID,
       _ filterWindowID: CGWindowID,
       _ flags: Int32,
       _ reserved: Int32,
       _ screenPoint: UnsafePointer<CGPoint>,
       _ outWindowPoint: UnsafeMutablePointer<CGPoint>,
       _ outWindowID: UnsafeMutablePointer<CGWindowID>,
-      _ outWindowConnectionID: UnsafeMutablePointer<SLSConnectionID>
+      _ outWindowConnectionID: UnsafeMutablePointer<ConnectionID>
     ) -> CGError
   private typealias SLSGetWindowLevel =
-    @convention(c) (
-      _ connectionID: SLSConnectionID,
+    @Sendable @convention(c) (
+      _ connectionID: ConnectionID,
       _ windowID: CGWindowID,
       _ outLevel: UnsafeMutablePointer<CGWindowLevel>
     ) -> CGError
   private typealias SLSCopyAssociatedWindows =
-    @convention(c) (
-      _ connectionID: SLSConnectionID,
+    @Sendable @convention(c) (
+      _ connectionID: ConnectionID,
       _ windowID: CGWindowID
     ) -> Unmanaged<CFArray>?
   private typealias SLSWindowQueryWindows =
-    @convention(c) (
-      _ connectionID: SLSConnectionID,
+    @Sendable @convention(c) (
+      _ connectionID: ConnectionID,
       _ windowIDs: CFArray,
       _ windowCount: CInt
     ) -> Unmanaged<CFTypeRef>?
-  private typealias SLSWindowQueryResultCopyWindows = @convention(c) (_ query: CFTypeRef) -> Unmanaged<CFTypeRef>?
-  private typealias SLSWindowIteratorAdvance = @convention(c) (_ iterator: CFTypeRef) -> Bool
-  private typealias SLSWindowIteratorGetWindowID = @convention(c) (_ iterator: CFTypeRef) -> CGWindowID
-  private typealias SLSWindowIteratorGetTags = @convention(c) (_ iterator: CFTypeRef) -> UInt64
+  private typealias SLSWindowQueryResultCopyWindows =
+    @Sendable @convention(c) (_ query: CFTypeRef) -> Unmanaged<CFTypeRef>?
+  private typealias SLSWindowIteratorAdvance = @Sendable @convention(c) (_ iterator: CFTypeRef) -> Bool
+  private typealias SLSWindowIteratorGetWindowID = @Sendable @convention(c) (_ iterator: CFTypeRef) -> CGWindowID
+  private typealias SLSWindowIteratorGetTags = @Sendable @convention(c) (_ iterator: CFTypeRef) -> UInt64
   private typealias SLSCopyManagedDisplaySpaces =
-    @convention(c) (
-      _ connectionID: SLSConnectionID,
+    @Sendable @convention(c) (
+      _ connectionID: ConnectionID,
       _ displayIdentifier: CFString?
     ) -> Unmanaged<CFArray>?
   private typealias SLSCopySpacesForWindows =
-    @convention(c) (
-      _ connectionID: SLSConnectionID,
+    @Sendable @convention(c) (
+      _ connectionID: ConnectionID,
       _ spaceMask: CInt,
       _ windowIDs: CFArray
     ) -> Unmanaged<CFArray>?
+  private typealias SLSGetWindowCount =
+    @Sendable @convention(c) (
+      _ connectionID: ConnectionID,
+      _ ownerConnectionID: ConnectionID,
+      _ outCount: UnsafeMutablePointer<CInt>
+    ) -> CGError
+  private typealias SLSGetWindowListWithTags =
+    @Sendable @convention(c) (
+      _ connectionID: ConnectionID,
+      _ ownerConnectionID: ConnectionID,
+      _ capacity: CInt,
+      _ outWindowIDs: UnsafeMutablePointer<CGWindowID>,
+      _ outCount: UnsafeMutablePointer<CInt>,
+      _ onScreenOnly: CInt,
+      _ setTags: UnsafeMutablePointer<UInt64>,
+      _ clearTags: UnsafeMutablePointer<UInt64>,
+      _ tagBitCount: CInt
+    ) -> CGError
+  private typealias SLSHWCaptureWindowListInRect =
+    @Sendable @convention(c) (
+      _ connectionID: ConnectionID,
+      _ windowIDs: UnsafePointer<CGWindowID>,
+      _ windowCount: CInt,
+      _ options: UInt32,
+      _ rect: CGRect
+    ) -> Unmanaged<CFArray>?
   private typealias SLSRegisterNotifyProc =
-    @convention(c) (
+    @Sendable @convention(c) (
       _ proc: NotifyProc,
       _ eventType: UInt32,
       _ context: UnsafeMutableRawPointer?
     ) -> CGError
   private typealias SLSRemoveNotifyProc =
-    @convention(c) (
+    @Sendable @convention(c) (
       _ proc: NotifyProc,
       _ eventType: UInt32,
       _ context: UnsafeMutableRawPointer?
     ) -> CGError
   // swift-format-ignore: NoLeadingUnderscores
-  private typealias _SLPSGetFrontProcess = @convention(c) (_ psn: UnsafeMutableRawPointer) -> CGError
+  private typealias _SLPSGetFrontProcess = @Sendable @convention(c) (_ psn: UnsafeMutableRawPointer) -> CGError
   // swift-format-ignore: NoLeadingUnderscores
   private typealias _SLPSSetFrontProcessWithOptions =
-    @convention(c) (
+    @Sendable @convention(c) (
       _ psn: UnsafeMutableRawPointer,
       _ windowID: CGWindowID,
       _ options: CPSSetFrontProcessOptions.RawValue
     ) -> CGError
   private typealias SLPSPostEventRecordTo =
-    @convention(c) (
+    @Sendable @convention(c) (
       _ psn: UnsafeMutableRawPointer,
       _ bytes: UnsafeMutablePointer<UInt8>
     ) -> CGError
 
-  private let mainConnectionID: SLSConnectionID
+  var frontProcess: ProcessSerialNumber? {
+    var processSerialNumber = ProcessSerialNumber()
+    return _slpsGetFrontProcess(&processSerialNumber) == .success ? processSerialNumber : nil
+  }
+
+  private let mainConnectionID: ConnectionID
+  private let windowCaptureOptions: UInt32
+  private let slsNewConnection: SLSNewConnection
+  private let slsReleaseConnection: SLSReleaseConnection
   private let slsConnectionGetPID: SLSConnectionGetPID
   private let slsFindWindowByGeometry: SLSFindWindowByGeometry
   private let slsGetWindowLevel: SLSGetWindowLevel
@@ -213,6 +283,9 @@ struct SkyLightFramework {
   private let slsWindowIteratorGetTags: SLSWindowIteratorGetTags
   private let slsCopyManagedDisplaySpaces: SLSCopyManagedDisplaySpaces
   private let slsCopySpacesForWindows: SLSCopySpacesForWindows
+  private let slsGetWindowCount: SLSGetWindowCount
+  private let slsGetWindowListWithTags: SLSGetWindowListWithTags
+  private let slsHWCaptureWindowListInRect: SLSHWCaptureWindowListInRect
   private let slsRegisterNotifyProc: SLSRegisterNotifyProc
   private let slsRemoveNotifyProc: SLSRemoveNotifyProc
   // swift-format-ignore: NoLeadingUnderscores
@@ -221,16 +294,16 @@ struct SkyLightFramework {
   private let _slpsSetFrontProcessWithOptions: _SLPSSetFrontProcessWithOptions
   private let slpsPostEventRecordTo: SLPSPostEventRecordTo
 
-  var frontProcess: ProcessSerialNumber? {
-    var processSerialNumber = ProcessSerialNumber()
-    return _slpsGetFrontProcess(&processSerialNumber) == .success ? processSerialNumber : nil
-  }
-
   init() throws {
     let framework = try PrivateFramework(named: "SkyLight")
     let slsMainConnectionID: SLSMainConnectionID = try framework.symbol(named: "SLSMainConnectionID")
+    let windowCaptureExtendedRangeOption: UInt32 = try framework.constant(named: "kSLSCaptureExtendedRange")
 
     self.mainConnectionID = slsMainConnectionID()
+    // NSColorSampler's ColorSampler service also passes the undocumented option bits 0x101.
+    self.windowCaptureOptions = windowCaptureExtendedRangeOption | 0x101
+    self.slsNewConnection = try framework.symbol(named: "SLSNewConnection")
+    self.slsReleaseConnection = try framework.symbol(named: "SLSReleaseConnection")
     self.slsConnectionGetPID = try framework.symbol(named: "SLSConnectionGetPID")
     self.slsFindWindowByGeometry = try framework.symbol(named: "SLSFindWindowByGeometry")
     self.slsGetWindowLevel = try framework.symbol(named: "SLSGetWindowLevel")
@@ -242,6 +315,9 @@ struct SkyLightFramework {
     self.slsWindowIteratorGetTags = try framework.symbol(named: "SLSWindowIteratorGetTags")
     self.slsCopyManagedDisplaySpaces = try framework.symbol(named: "SLSCopyManagedDisplaySpaces")
     self.slsCopySpacesForWindows = try framework.symbol(named: "SLSCopySpacesForWindows")
+    self.slsGetWindowCount = try framework.symbol(named: "SLSGetWindowCount")
+    self.slsGetWindowListWithTags = try framework.symbol(named: "SLSGetWindowListWithTags")
+    self.slsHWCaptureWindowListInRect = try framework.symbol(named: "SLSHWCaptureWindowListInRect")
     self.slsRegisterNotifyProc = try framework.symbol(named: "SLSRegisterNotifyProc")
     self.slsRemoveNotifyProc = try framework.symbol(named: "SLSRemoveNotifyProc")
     self._slpsGetFrontProcess = try framework.symbol(named: "_SLPSGetFrontProcess")
@@ -249,11 +325,22 @@ struct SkyLightFramework {
     self.slpsPostEventRecordTo = try framework.symbol(named: "SLPSPostEventRecordTo")
   }
 
+  func makeConnection() throws(Error) -> Connection {
+    var id: ConnectionID = 0
+    let error = slsNewConnection(0, &id)
+
+    guard error == .success else {
+      throw .failedToCreateConnection(error)
+    }
+
+    return Connection(id: id, slsReleaseConnection: slsReleaseConnection)
+  }
+
   func findWindow(at point: CGPoint) -> (windowID: CGWindowID, ownerPID: pid_t)? {
     var screenPoint = point
     var windowPoint = CGPoint.zero
     var windowID: CGWindowID = 0
-    var windowConnectionID: SLSConnectionID = 0
+    var windowConnectionID: ConnectionID = 0
     var ownerPID: pid_t = 0
 
     return
@@ -288,6 +375,8 @@ struct SkyLightFramework {
     return windowIDs.filter { $0 != windowID }
   }
 
+  // Synchronizes the main connection, so calling it off the main thread while the main thread updates a window stalls
+  // the main thread for ~500 ms; see `Connection`.
   func windowTags(for windowIDs: [CGWindowID]) -> [CGWindowID: SLSWindowTags] {
     guard
       !windowIDs.isEmpty,
@@ -353,6 +442,68 @@ struct SkyLightFramework {
       mask.rawValue,
       [windowID] as CFArray
     )?.takeRetainedValue() as? [SpaceID]
+  }
+
+  // Captures the on-screen windows in `rect` (global display coordinates, top-left origin) except `excludedWindowIDs`,
+  // the way NSColorSampler does, preserving extended-range (HDR) values. ColorSampler also passes
+  // `kSLSCaptureDisablePrompting`, which only works with its private TCC entitlement; without it the regular screen
+  // capture permission applies. Blocks until the window server responds, so call it off the main thread.
+  func captureScreen(
+    in rect: CGRect,
+    excludingWindows excludedWindowIDs: Set<CGWindowID> = [],
+    using connection: Connection
+  ) -> CGImage? {
+    var windowCount: CInt = 0 // The count of all windows (on screen or not) bounds the on-screen list.
+
+    guard slsGetWindowCount(connection.id, 0, &windowCount) == .success, windowCount > 0 else {
+      return nil
+    }
+
+    var windowIDs = [CGWindowID](repeating: 0, count: Int(windowCount))
+    var listedWindowCount: CInt = 0
+    var setTags: UInt64 = 0
+    var clearTags: UInt64 = 0
+
+    // Matches `SLSGetOnScreenWindowList` (on-screen only, no tag filter), but synchronizes `connection` rather than
+    // the main connection (unlike `SLSGetOnScreenWindowList` and `CGWindowListCopyWindowInfo`, which would trigger the
+    // stall described on `Connection`).
+    guard
+      slsGetWindowListWithTags(
+        connection.id,
+        0,
+        windowCount,
+        &windowIDs,
+        &listedWindowCount,
+        1,
+        &setTags,
+        &clearTags,
+        CInt(UInt64.bitWidth)
+      ) == .success,
+      listedWindowCount > 0
+    else {
+      return nil
+    }
+
+    windowIDs.removeSubrange(Int(min(listedWindowCount, windowCount))...)
+
+    if !excludedWindowIDs.isEmpty {
+      windowIDs.removeAll(where: excludedWindowIDs.contains)
+    }
+
+    guard !windowIDs.isEmpty else {
+      return nil
+    }
+
+    let images =
+      slsHWCaptureWindowListInRect(
+        connection.id,
+        windowIDs,
+        CInt(windowIDs.count),
+        windowCaptureOptions,
+        rect
+      )?.takeRetainedValue() as? [CGImage]
+
+    return images?.first
   }
 
   @discardableResult

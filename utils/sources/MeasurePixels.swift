@@ -1,4 +1,4 @@
-// Shared: Comparable EventTap Log NSScreen SCShareableContent ScreenCapturePermission SkyLightFramework Spaces
+// Shared: Comparable EventTap Log NSScreen ScreenCapturePermission SkyLightFramework Spaces
 
 import ScreenCaptureKit
 
@@ -363,11 +363,13 @@ enum EdgeDetector {
 enum ScreenCaptureService {
   enum Error: Swift.Error, LocalizedError {
     case screenNotFound(CGDirectDisplayID)
+    case displayNotFound(CGDirectDisplayID)
     case missingSdrImage
 
     var errorDescription: String? {
       switch self {
       case .screenNotFound(let displayID): "Screen for display ID \(displayID) not found."
+      case .displayNotFound(let displayID): "Display \(displayID) not found in shareable content."
       case .missingSdrImage: "Captured screenshot is missing SDR image representation."
       }
     }
@@ -379,7 +381,19 @@ enum ScreenCaptureService {
       throw Error.screenNotFound(displayID)
     }
 
-    let contentFilter = try await SCShareableContent.current.contentFilter(forDisplay: displayID)
+    let shareableContent = try await SCShareableContent.current
+
+    guard let display = shareableContent.displays.first(where: { $0.displayID == displayID }) else {
+      throw Error.displayNotFound(displayID)
+    }
+
+    let currentProcessIdentifier = NSRunningApplication.current.processIdentifier
+    let contentFilter = SCContentFilter(
+      display: display,
+      excludingApplications: shareableContent.applications.filter { $0.processID == currentProcessIdentifier },
+      exceptingWindows: []
+    )
+
     let configuration = SCScreenshotConfiguration()
     configuration.dynamicRange = .sdr
     configuration.ignoreShadows = false

@@ -1,7 +1,7 @@
-// Shared: CommandLineOptions Comparable EventTap Log NSScreen SCShareableContent ScreenCapturePermission WindowInfo
+// Shared: CommandLineOptions Comparable FixedPointFormatStyle Log NSScreen ScreenCapturePermission SkyLightFramework
+// Shared: WindowInfo
 
 import AppKit
-import ScreenCaptureKit
 
 enum Configuration {
   static let labelForegroundColor: NSColor = .white
@@ -12,6 +12,17 @@ enum Configuration {
   static let labelOffset: CGFloat = 8.0
   static let idleCaptureInterval: Duration = .milliseconds(100)
   static let captureSettleDuration: Duration = .milliseconds(100)
+}
+
+extension NSColorSpace {
+  static let extendedDisplayP3 =
+    CGColorSpace(name: CGColorSpace.extendedDisplayP3).flatMap(NSColorSpace.init(cgColorSpace:)) ?? .displayP3
+}
+
+extension NSColor {
+  func formatted<S: FormatStyle>(_ style: S) -> S.FormatOutput where S.FormatInput == NSColor {
+    return style.format(self)
+  }
 }
 
 struct HexIntegerFormatStyle<Value: UnsignedInteger>: FormatStyle {
@@ -41,19 +52,60 @@ struct RGBFormatStyle: FormatStyle {
   enum Representation: Hashable, Codable {
     case hex
     case rgb
+    case color
+  }
+
+  enum Gamut: Hashable, Codable {
+    case sRGB
+    case native
   }
 
   var representation: Representation
+  var gamut: Gamut = .sRGB
 
   func format(_ value: NSColor) -> String {
-    let red = Self.byte(value.redComponent)
-    let green = Self.byte(value.greenComponent)
-    let blue = Self.byte(value.blueComponent)
+    // Accessing `colorSpace` on a color that isn't component-based raises an exception.
+    // `isWideGamutRGB` is true for all extended-range spaces (including extended sRGB), so check the standard-range
+    // equivalent.
+    let isWideGamut =
+      gamut == .native
+      && value.type == .componentBased
+      && value.colorSpace.cgColorSpace.map { CGColorSpaceCreateCopyWithStandardRange($0).isWideGamutRGB } == true
+
+    // Only pattern colors have no RGB equivalent.
+    guard let color = value.usingColorSpace(colorSpace(isWideGamut: isWideGamut)) else {
+      return ""
+    }
 
     switch representation {
-    case .hex: return "#\(red.formatted(.hex()))\(green.formatted(.hex()))\(blue.formatted(.hex()))"
-    case .rgb: return "rgb(\(red), \(green), \(blue))"
+    case .hex:
+      let (red, green, blue) = Self.bytes(of: color)
+      return "#\(red.formatted(.hex()))\(green.formatted(.hex()))\(blue.formatted(.hex()))"
+
+    case .rgb:
+      let (red, green, blue) = Self.bytes(of: color)
+      return "rgb(\(red), \(green), \(blue))"
+
+    case .color:
+      let components = [color.redComponent, color.greenComponent, color.blueComponent].map {
+        Double($0).formatted(.fixedPoint(fractionLength: 4))
+      }
+
+      return "color(\(isWideGamut ? "display-p3" : "srgb") \(components.joined(separator: " ")))"
     }
+  }
+
+  private func colorSpace(isWideGamut: Bool) -> NSColorSpace {
+    switch (isWideGamut, representation == .color) {
+    case (true, true): return .extendedDisplayP3
+    case (true, false): return .displayP3
+    case (false, true): return .extendedSRGB
+    case (false, false): return .sRGB
+    }
+  }
+
+  private static func bytes(of color: NSColor) -> (red: UInt8, green: UInt8, blue: UInt8) {
+    return (byte(color.redComponent), byte(color.greenComponent), byte(color.blueComponent))
   }
 
   private static func byte(_ component: CGFloat) -> UInt8 {
@@ -61,90 +113,94 @@ struct RGBFormatStyle: FormatStyle {
   }
 }
 
-extension FormatStyle where Self == RGBFormatStyle {
-  static var hex: RGBFormatStyle { RGBFormatStyle(representation: .hex) }
-  static var rgb: RGBFormatStyle { RGBFormatStyle(representation: .rgb) }
-}
-
-extension NSColor {
-  func formatted<S: FormatStyle>(_ style: S) -> S.FormatOutput where S.FormatInput == NSColor {
-    return style.format(self)
-  }
-}
-
-// Content filters are reused across captures and are immutable after creation.
-extension SCContentFilter: @retroactive @unchecked Sendable {}
-
 enum PixelCapture {
   enum Error: Swift.Error, LocalizedError {
+    case captureFailed
     case unsupportedColorSpace
     case pixelOutOfBounds
     case failedToCreateBitmapContext
+    case invalidPixel
     case pixelFullyTransparent
 
     var errorDescription: String? {
       switch self {
-      case .unsupportedColorSpace: "Captured image has an unsupported color space."
-      case .pixelOutOfBounds: "Pixel is outside the captured image."
+      case .captureFailed: "Screen capture failed."
+      case .unsupportedColorSpace: "Captured pixels have an unsupported color space."
+      case .pixelOutOfBounds: "Pixel is outside the captured area."
       case .failedToCreateBitmapContext: "Failed to create bitmap context to read the captured pixel."
+      case .invalidPixel: "Captured pixel has non-finite components."
       case .pixelFullyTransparent: "Captured pixel is fully transparent."
       }
     }
   }
 
-  private static let colorSamplerBundleIdentifier = "com.apple.appkit.xpc.ColorSampler"
+  struct Location: Equatable {
+    let displayID: CGDirectDisplayID
+    // Display-local pixel coordinates, top-left origin.
+    let x: Int
+    let y: Int
+    let pixelsPerPoint: Int
 
-  @concurrent
-  static func contentFilter(
-    for displayID: CGDirectDisplayID
-  ) async throws -> (filter: SCContentFilter, excludesColorSampler: Bool) {
-    let shareableContent = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-    let filter = try shareableContent.contentFilter(
-      forDisplay: displayID,
-      excludingBundleIdentifiers: [Self.colorSamplerBundleIdentifier]
-    )
+    init?(pointerLocation location: CGPoint, on screen: NSScreen) {
+      guard let displayID = screen.cgDirectDisplayID else {
+        return nil
+      }
 
-    return (
-      filter,
-      shareableContent.applications.contains { $0.bundleIdentifier == Self.colorSamplerBundleIdentifier }
-    )
+      let pixelsPerPoint = max(1, Int(screen.backingScaleFactor.rounded()))
+      let displayWidth = Int(screen.frame.width) * pixelsPerPoint
+      let displayHeight = Int(screen.frame.height) * pixelsPerPoint
+      // NSColorSampler picks the pixel at the rounded (not floored) pixel coordinate of the pointer.
+      let pixelX = Int(((location.x - screen.frame.minX) * CGFloat(pixelsPerPoint)).rounded())
+      let pixelYFromBottom = Int(((location.y - screen.frame.minY) * CGFloat(pixelsPerPoint)).rounded())
+
+      self.displayID = displayID
+      self.x = pixelX.clamped(to: 0...max(0, displayWidth - 1))
+      self.y = (displayHeight - 1 - pixelYFromBottom).clamped(to: 0...max(0, displayHeight - 1))
+      self.pixelsPerPoint = pixelsPerPoint
+    }
   }
 
   @concurrent
   static func color(
-    at location: CGPoint,
-    on screen: (frame: CGRect, scaleFactor: CGFloat),
-    using contentFilter: SCContentFilter
+    at location: Location,
+    excludingWindows excludedWindowIDs: Set<CGWindowID>,
+    using skyLightFramework: SkyLightFramework,
+    connection: SkyLightFramework.Connection
   ) async throws -> NSColor {
-    let pixelsPerPoint = max(1, Int(screen.scaleFactor.rounded()))
-    let displayWidth = Int(screen.frame.width) * pixelsPerPoint
-    let displayHeight = Int(screen.frame.height) * pixelsPerPoint
+    // Capture rects are in points, so capture the whole point containing the target pixel.
+    let displayOrigin = CGDisplayBounds(location.displayID).origin
+    let rect = CGRect(
+      x: displayOrigin.x + CGFloat(location.x / location.pixelsPerPoint),
+      y: displayOrigin.y + CGFloat(location.y / location.pixelsPerPoint),
+      width: 1,
+      height: 1
+    )
 
-    // NSColorSampler picks the pixel at the rounded (not floored) pixel coordinate of the pointer.
-    let pixelX = Int(((location.x - screen.frame.minX) * CGFloat(pixelsPerPoint)).rounded())
-    let pixelYFromBottom = Int(((location.y - screen.frame.minY) * CGFloat(pixelsPerPoint)).rounded())
-    let targetX = pixelX.clamped(to: 0...max(0, displayWidth - 1))
-    let targetY = (displayHeight - 1 - pixelYFromBottom).clamped(to: 0...max(0, displayHeight - 1))
+    guard
+      let image = skyLightFramework.captureScreen(in: rect, excludingWindows: excludedWindowIDs, using: connection)
+    else {
+      throw Error.captureFailed
+    }
 
-    let configuration = SCStreamConfiguration()
-    // Capture the whole point containing the target pixel as source rects that aren't aligned to whole points produce
-    // partially transparent pixels.
-    configuration.sourceRect = CGRect(x: targetX / pixelsPerPoint, y: targetY / pixelsPerPoint, width: 1, height: 1)
-    configuration.width = pixelsPerPoint
-    configuration.height = pixelsPerPoint
-    configuration.showsCursor = false
+    // The capture can be at a higher scale than the display (e.g. 2x for a 1x display when another display is 2x), so
+    // locate the pixel relative to the captured image's size.
+    let coordinates = (
+      x: (location.x % location.pixelsPerPoint) * image.width / location.pixelsPerPoint,
+      y: (location.y % location.pixelsPerPoint) * image.height / location.pixelsPerPoint
+    )
 
-    let image = try await SCScreenshotManager.captureImage(contentFilter: contentFilter, configuration: configuration)
-
-    return try color(ofPixelAt: (targetX % pixelsPerPoint, targetY % pixelsPerPoint), in: image)
+    return try color(ofPixelAt: coordinates, in: image)
   }
 
   private static func color(ofPixelAt pixel: (x: Int, y: Int), in image: CGImage) throws -> NSColor {
-    guard
-      let cgColorSpace = image.colorSpace,
-      cgColorSpace.model == .rgb,
-      let colorSpace = NSColorSpace(cgColorSpace: cgColorSpace)
-    else {
+    guard let imageColorSpace = image.colorSpace, imageColorSpace.model == .rgb else {
+      throw Error.unsupportedColorSpace
+    }
+
+    // Read in the extended variant of the capture's color space so HDR components above 1 aren't clamped.
+    let cgColorSpace = CGColorSpaceCreateExtended(imageColorSpace) ?? imageColorSpace
+
+    guard let colorSpace = NSColorSpace(cgColorSpace: cgColorSpace) else {
       throw Error.unsupportedColorSpace
     }
 
@@ -152,7 +208,7 @@ enum PixelCapture {
       throw Error.pixelOutOfBounds
     }
 
-    var rgba: [UInt8] = [0, 0, 0, 0]
+    var rgba: [Float] = [0, 0, 0, 0]
 
     let didDraw = rgba.withUnsafeMutableBytes { buffer in
       guard
@@ -160,10 +216,10 @@ enum PixelCapture {
           data: buffer.baseAddress,
           width: 1,
           height: 1,
-          bitsPerComponent: 8,
-          bytesPerRow: 4,
+          bitsPerComponent: 32,
+          bytesPerRow: 16,
           space: cgColorSpace,
-          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+          bitmapInfo: CGBitmapInfo(alpha: .premultipliedLast, component: .float, byteOrder: .order32Host).rawValue
         )
       else {
         return false
@@ -178,12 +234,15 @@ enum PixelCapture {
       throw Error.failedToCreateBitmapContext
     }
 
+    guard rgba.allSatisfy(\.isFinite) else {
+      throw Error.invalidPixel
+    }
+
     guard rgba[3] > 0 else {
       throw Error.pixelFullyTransparent
     }
 
-    let alpha = CGFloat(rgba[3])
-    let components = rgba.prefix(3).map { CGFloat($0) / alpha } + [1.0]
+    let components = rgba.prefix(3).map { CGFloat($0) / CGFloat(rgba[3]) } + [1.0]
 
     return NSColor(colorSpace: colorSpace, components: components, count: components.count)
   }
@@ -230,39 +289,45 @@ final class LabelView: NSView {
 
 @MainActor
 final class LiveColorPreview: NSObject {
-  private static let colorSamplerProcessName = "ColorSampler"
-  private static let colorSamplerLoupeRadius: CGFloat = 60.5
-
   enum Error: Swift.Error, LocalizedError {
     case alreadyRunning
-    case previousCaptureInProgress
 
     var errorDescription: String? {
       switch self {
       case .alreadyRunning: "Live color preview is already running."
-      case .previousCaptureInProgress: "A capture from the previous live color preview session is still in progress."
       }
     }
   }
 
   private struct Session {
     let displayLink: CADisplayLink
-    let eventTap: EventTap?
-    var hasDetectedLoupe = false
-    var contentFilter: (displayID: CGDirectDisplayID, filter: SCContentFilter)?
+    let captureConnection: SkyLightFramework.Connection
+    var excludedWindowIDs: Set<CGWindowID>?
     var lastMouseLocation: CGPoint?
-    var lastCapture: (location: CGPoint, time: ContinuousClock.Instant)?
+    var lastCapture: (location: PixelCapture.Location, time: ContinuousClock.Instant)?
+
+    func needsCapture(at location: PixelCapture.Location) -> Bool {
+      // Moving within the same pixel doesn't need a new capture until the idle interval picks up content changes.
+      guard let lastCapture, lastCapture.location == location else {
+        return true
+      }
+
+      return ContinuousClock.now - lastCapture.time >= Configuration.idleCaptureInterval
+    }
   }
 
+  private static let colorSamplerProcessName = "ColorSampler"
+  private static let colorSamplerLoupeRadius: CGFloat = 60.5
+
   private let format: RGBFormatStyle
-  private let colorSpace: NSColorSpace?
   private let window: NSWindow
   private let labelView = LabelView()
+  private var skyLightFramework: SkyLightFramework?
   private var session: Session?
   private var captureTask: Task<Void, Never>?
-  private var stopTask: Task<Void, Never>?
+  private var lastCaptureEndTime: ContinuousClock.Instant?
 
-  init(format: RGBFormatStyle, colorSpace: NSColorSpace?) {
+  init(format: RGBFormatStyle) {
     let window = NSWindow(
       // A window without a size isn't placed on a screen, so its display link never fires.
       contentRect: CGRect(x: 0, y: 0, width: 1, height: 1),
@@ -280,74 +345,45 @@ final class LiveColorPreview: NSObject {
     window.contentView = labelView
 
     self.format = format
-    self.colorSpace = colorSpace
     self.window = window
 
     super.init()
   }
 
-  func start() throws(Error) {
+  func start() throws {
     guard session == nil else {
       throw Error.alreadyRunning
     }
 
-    // A capture still in flight from a previous session would apply its result to the new one.
-    guard captureTask == nil, stopTask == nil else {
-      throw Error.previousCaptureInProgress
-    }
+    let skyLightFramework = try self.skyLightFramework ?? SkyLightFramework()
+
+    self.skyLightFramework = skyLightFramework
+
+    let captureConnection = try skyLightFramework.makeConnection()
 
     labelView.setText("")
     window.alphaValue = 0
     window.orderFrontRegardless()
 
+    // Poll the pointer once per frame. NSColorSampler consumes pointer events, so event monitors miss them, and an
+    // event tap delivers up to ~1,000 events per second from high-polling-rate devices; moving the label window that
+    // often floods the window server, stalling captures for ~500 ms at a time.
     let displayLink = labelView.displayLink(target: self, selector: #selector(displayLinkDidFire))
     displayLink.add(to: .main, forMode: .common)
 
-    // NSColorSampler consumes pointer events, preventing event monitors from receiving them. An event tap still
-    // receives them, but requires accessibility permission. Without accessibility permission the label updates only on
-    // display-link ticks.
-    let eventTap = try? EventTap(
-      location: .cghidEventTap,
-      observing: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
-    )
-
-    eventTap?.eventObserver = { [weak self] event in
-      self?.handlePointer(at: NSScreen.cocoaPoint(fromQuartz: event.location))
-    }
-
-    eventTap?.isEnabled = true
-
-    self.session = Session(displayLink: displayLink, eventTap: eventTap)
+    self.session = Session(displayLink: displayLink, captureConnection: captureConnection)
   }
 
   func stop() async {
     endSession()
 
-    if let stopTask {
-      await stopTask.value
-      return
+    // Exiting while a capture is in progress, or immediately after one, causes macOS to show an erroneous screen
+    // recording permission prompt.
+    await captureTask?.value
+
+    if let lastCaptureEndTime {
+      try? await Task.sleep(until: lastCaptureEndTime + Configuration.captureSettleDuration)
     }
-
-    guard let captureTask else {
-      return
-    }
-
-    let stopTask = Task {
-      // Wait for an in-progress capture before exiting as exiting immediately causes ScreenCaptureKit to show a
-      // permission prompt.
-      await withTaskCancellationShield {
-        await captureTask.value
-        try? await Task.sleep(for: Configuration.captureSettleDuration)
-      }
-    }
-
-    self.stopTask = stopTask
-
-    defer {
-      self.stopTask = nil
-    }
-
-    await stopTask.value
   }
 
   private func endSession() {
@@ -364,10 +400,13 @@ final class LiveColorPreview: NSObject {
 
     let mouseLocation = NSEvent.mouseLocation
 
-    // NSColorSampler sometimes keeps its loupe hidden until the pointer moves.
-    if !session.hasDetectedLoupe, Self.isLoupeOnScreen(near: mouseLocation) {
-      self.session?.hasDetectedLoupe = true
-      updateVisibility()
+    if session.excludedWindowIDs == nil {
+      // NSColorSampler sometimes keeps its loupe hidden until the pointer moves.
+      guard let colorSamplerWindowIDs = Self.colorSamplerWindowIDs(withLoupeNear: mouseLocation) else {
+        return
+      }
+
+      self.session?.excludedWindowIDs = colorSamplerWindowIDs.union([CGWindowID(window.windowNumber)])
     }
 
     handlePointer(at: mouseLocation)
@@ -378,7 +417,9 @@ final class LiveColorPreview: NSObject {
       return
     }
 
-    if mouseLocation != session.lastMouseLocation {
+    if mouseLocation != session.lastMouseLocation
+      || (labelView.labelSize != .zero && window.frame.size != labelView.labelSize)
+    {
       self.session?.lastMouseLocation = mouseLocation
       positionWindow(at: mouseLocation, on: screen)
     }
@@ -387,25 +428,26 @@ final class LiveColorPreview: NSObject {
   }
 
   private func captureIfNeeded(at mouseLocation: CGPoint, on screen: NSScreen) {
-    // Read `session` through `self` (not a local binding) so the capture task below checks the live session.
-    guard session != nil, captureTask == nil, let displayID = screen.cgDirectDisplayID else {
+    guard
+      let skyLightFramework,
+      let currentSession = session,
+      let excludedWindowIDs = currentSession.excludedWindowIDs,
+      captureTask == nil,
+      let location = PixelCapture.Location(pointerLocation: mouseLocation, on: screen),
+      currentSession.needsCapture(at: location)
+    else {
       return
     }
 
-    if let lastCapture = session?.lastCapture,
-      lastCapture.location == mouseLocation,
-      ContinuousClock.now - lastCapture.time < Configuration.idleCaptureInterval
-    {
-      return
-    }
-
-    let cachedContentFilter = session?.contentFilter.flatMap { $0.displayID == displayID ? $0.filter : nil }
-
-    self.session?.lastCapture = (mouseLocation, .now)
-
-    self.captureTask = Task { [weak self] in
+    self.session?.lastCapture = (location, .now)
+    self.captureTask = Task { [weak self, captureConnection = currentSession.captureConnection] in
       let result = await Result {
-        try await Self.captureColor(at: mouseLocation, on: screen, displayID: displayID, reusing: cachedContentFilter)
+        try await PixelCapture.color(
+          at: location,
+          excludingWindows: excludedWindowIDs,
+          using: skyLightFramework,
+          connection: captureConnection
+        )
       }
 
       guard let self else {
@@ -413,59 +455,31 @@ final class LiveColorPreview: NSObject {
       }
 
       self.captureTask = nil
+      self.lastCaptureEndTime = .now
 
       guard session != nil else {
         return
       }
 
       switch result {
-      case .success(let capture):
-        if let contentFilter = capture.contentFilterToCache {
-          self.session?.contentFilter = (displayID, contentFilter)
-        }
-
-        update(with: capture.color, on: screen)
+      case .success(let color):
+        labelView.setText(color.formatted(format))
         handlePointer(at: NSEvent.mouseLocation)
 
-      case .failure(PixelCapture.Error.pixelFullyTransparent):
+        let alphaValue: CGFloat = labelView.text.isEmpty ? 0 : 1
+
+        if window.alphaValue != alphaValue {
+          window.alphaValue = alphaValue
+        }
+
+      case .failure(PixelCapture.Error.invalidPixel), .failure(PixelCapture.Error.pixelFullyTransparent):
         break
 
       case .failure(let error):
-        if cachedContentFilter != nil {
-          self.session?.contentFilter = nil // May be stale (e.g. the display was reconfigured).
-        } else {
-          Log.error("Live preview unavailable: \(error.localizedDescription)")
-          endSession()
-        }
+        Log.error("Live preview unavailable: \(error.localizedDescription)")
+        endSession()
       }
     }
-  }
-
-  private func update(with capturedColor: NSColor, on screen: NSScreen) {
-    guard
-      let color = colorSpace.map({ capturedColor.usingColorSpace($0) }) ?? capturedColor,
-      color.colorSpace.colorSpaceModel == .rgb
-    else {
-      return
-    }
-
-    let text = color.formatted(format)
-
-    guard text != labelView.text else {
-      return
-    }
-
-    labelView.setText(text)
-
-    if let lastMouseLocation = session?.lastMouseLocation {
-      positionWindow(at: lastMouseLocation, on: screen)
-    }
-
-    updateVisibility()
-  }
-
-  private func updateVisibility() {
-    window.alphaValue = session?.hasDetectedLoupe == true && !labelView.text.isEmpty ? 1 : 0
   }
 
   private func positionWindow(at mouseLocation: CGPoint, on screen: NSScreen) {
@@ -499,15 +513,13 @@ final class LiveColorPreview: NSObject {
     }
   }
 
-  private static func isLoupeOnScreen(near mouseLocation: CGPoint) -> Bool {
-    let windowsInfo = WindowInfo.list(options: [.optionOnScreenOnly, .excludeDesktopElements]) ?? []
-
-    return windowsInfo.contains { windowInfo in
-      guard
-        windowInfo.ownerName == Self.colorSamplerProcessName,
-        // The loupe is at cursor level; the sampler's full-screen windows are above it.
-        windowInfo.level == CGWindowLevelForKey(.cursorWindow)
-      else {
+  // Returns all of ColorSampler's window IDs once its loupe is on screen near the pointer.
+  private static func colorSamplerWindowIDs(withLoupeNear mouseLocation: CGPoint) -> Set<CGWindowID>? {
+    let colorSamplerWindowInfos = (WindowInfo.list(options: [.optionOnScreenOnly, .excludeDesktopElements]) ?? [])
+      .filter { $0.ownerName == Self.colorSamplerProcessName }
+    let isLoupeOnScreen = colorSamplerWindowInfos.contains { windowInfo in
+      // The loupe is at cursor level; the sampler's full-screen windows are above it.
+      guard windowInfo.level == CGWindowLevelForKey(.cursorWindow) else {
         return false
       }
 
@@ -517,25 +529,8 @@ final class LiveColorPreview: NSObject {
       // While hidden, the loupe is parked off-screen.
       return abs(center.x - mouseLocation.x) <= bounds.width && abs(center.y - mouseLocation.y) <= bounds.height
     }
-  }
 
-  private static func captureColor(
-    at mouseLocation: CGPoint,
-    on screen: NSScreen,
-    displayID: CGDirectDisplayID,
-    reusing contentFilter: SCContentFilter?
-  ) async throws -> (color: NSColor, contentFilterToCache: SCContentFilter?) {
-    let screenGeometry = (frame: screen.frame, scaleFactor: screen.backingScaleFactor)
-
-    if let contentFilter {
-      return (try await PixelCapture.color(at: mouseLocation, on: screenGeometry, using: contentFilter), nil)
-    }
-
-    let result = try await PixelCapture.contentFilter(for: displayID)
-    let color = try await PixelCapture.color(at: mouseLocation, on: screenGeometry, using: result.filter)
-
-    // ColorSampler may not be in the shareable content yet; only cache a filter that actually excludes it.
-    return (color, result.excludesColorSampler ? result.filter : nil)
+    return isLoupeOnScreen ? Set(colorSamplerWindowInfos.map(\.id)) : nil
   }
 }
 
@@ -545,13 +540,12 @@ struct CommandLineOptions: ParsableCommandLineOptions {
       \(ProcessInfo.processInfo.processName) [options]
 
     Options:
-      -f, --format <format>      Output format: 'hex' (default) or 'rgb'
+      -f, --format <format>      Output format: 'hex' (default), 'rgb', or 'color' (CSS color(), preserves HDR)
       -c, --color-space <space>  Color space: 'srgb' (default) or 'native'
       -h, --help                 Show this help message
     """
 
-  private(set) var format: RGBFormatStyle = .hex
-  private(set) var colorSpace: NSColorSpace? = .sRGB
+  private(set) var format = RGBFormatStyle(representation: .hex)
 
   init(arguments: some Sequence<String>) throws(CommandLineOptionsError) {
     var arguments = arguments.makeIterator()
@@ -560,16 +554,17 @@ struct CommandLineOptions: ParsableCommandLineOptions {
       switch argument.lowercased() {
       case "-f", "--format":
         switch arguments.next()?.lowercased() {
-        case "hex": self.format = .hex
-        case "rgb": self.format = .rgb
-        case .some(let value): throw .invalidUsage("Invalid format '\(value)'. Expected 'hex' or 'rgb'.")
+        case "hex": self.format.representation = .hex
+        case "rgb": self.format.representation = .rgb
+        case "color": self.format.representation = .color
+        case .some(let value): throw .invalidUsage("Invalid format '\(value)'. Expected 'hex', 'rgb', or 'color'.")
         case .none: throw .invalidUsage("Missing value for '\(argument)'.")
         }
 
       case "-c", "--color-space":
         switch arguments.next()?.lowercased() {
-        case "srgb": self.colorSpace = .sRGB
-        case "native": self.colorSpace = nil
+        case "srgb": self.format.gamut = .sRGB
+        case "native": self.format.gamut = .native
         case .some(let value): throw .invalidUsage("Invalid color space '\(value)'. Expected 'srgb' or 'native'.")
         case .none: throw .invalidUsage("Missing value for '\(argument)'.")
         }
@@ -592,13 +587,10 @@ enum SampleColor {
     let application = NSApplication.shared
     application.setActivationPolicy(.accessory)
 
-    let liveColorPreview =
-      ScreenCapturePermission.isGranted
-      ? LiveColorPreview(format: options.format, colorSpace: options.colorSpace)
-      : nil
+    let liveColorPreview = ScreenCapturePermission.isGranted ? LiveColorPreview(format: options.format) : nil
 
-    NSColorSampler().show { [format = options.format, colorSpace = options.colorSpace] color in
-      let exitCode = output(color, format: format, colorSpace: colorSpace)
+    NSColorSampler().show { [format = options.format] color in
+      let exitCode = output(color, format: format)
 
       Task { @MainActor in
         await liveColorPreview?.stop()
@@ -609,30 +601,23 @@ enum SampleColor {
     do {
       try liveColorPreview?.start()
     } catch {
-      Log.error(error.localizedDescription)
+      Log.error("Live preview unavailable: \(error.localizedDescription)")
     }
 
     application.run()
   }
 
-  private static func output(_ color: NSColor?, format: RGBFormatStyle, colorSpace: NSColorSpace?) -> Int32 {
+  private static func output(_ color: NSColor?, format: RGBFormatStyle) -> Int32 {
     guard let color else {
       return EXIT_SUCCESS
     }
 
-    let convertedColor = colorSpace.map { color.usingColorSpace($0) } ?? color
+    let result = color.formatted(format)
 
-    guard let convertedColor else {
-      Log.error("Failed to convert color to the specified color space.")
+    guard !result.isEmpty else {
+      Log.error("Sampled color has no RGB equivalent.")
       return EXIT_FAILURE
     }
-
-    guard convertedColor.colorSpace.colorSpaceModel == .rgb else {
-      Log.error("Sampled color has an unsupported color space.")
-      return EXIT_FAILURE
-    }
-
-    let result = convertedColor.formatted(format)
 
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(result, forType: .string)
