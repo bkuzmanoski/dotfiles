@@ -1,55 +1,74 @@
 // Shared: Agent FixedPointFormatStyle Log NSStatusItem
 
 import AppKit
+import System
 
 enum Configuration {
   static let subsystem = "industries.britown.HideMenuBarItems"
 }
 
-@MainActor
-final class MenuBarItemManager: NSObject {
-  private enum SpacerPlacementMethod: CustomStringConvertible {
-    case menuBarAgentPosition
-    case measurement
+enum MenuBarAgentPreferences {
+  enum Error: Swift.Error, LocalizedError {
+    case permissionDenied(path: String)
+    case notReadable(path: String, underlyingError: any Swift.Error)
 
-    var description: String {
+    var errorDescription: String? {
       switch self {
-      case .menuBarAgentPosition: "MenuBarAgent position"
-      case .measurement: "measurement"
+      case .permissionDenied(let path):
+        "MenuBarAgent preferences not readable (Full Disk Access not granted): \(path)"
+
+      case .notReadable(let path, let underlyingError):
+        "Failed to read MenuBarAgent preferences at '\(path)': \(underlyingError)"
       }
     }
   }
 
-  private enum FrameSettlingResult {
-    case settled(CGRect)
-    case notLaidOut
-    case unsettled
-  }
-
-  private enum ProbeResult {
-    case rightOfBoundary(distance: CGFloat)
-    case adjacent
-    case leftOfNextItem(distance: CGFloat)
-    case overflowedLeft
-  }
-
-  private static let menuBarPreferencesPath = URL.homeDirectory.appending(
+  private static let url = URL.homeDirectory.appending(
     path: "Library/Group Containers/com.apple.MenuBar/Library/Preferences/com.apple.MenuBar.plist"
-  ).path(percentEncoded: false)
+  )
 
-  private static let placementAttemptLimit = 12
-  private static let initialSearchStep = 24.0
+  static func ensureReadable() throws(Error) {
+    let path = url.path(percentEncoded: false)
+
+    do {
+      try FileDescriptor.open(FilePath(path), .readOnly).close()
+
+    } catch Errno.noSuchFileOrDirectory {
+      // MenuBarAgent may not have written the file yet; `position(of:)` handles its absence gracefully.
+      return
+
+    } catch Errno.notPermitted, Errno.permissionDenied {
+      throw .permissionDenied(path: path)
+
+    } catch {
+      throw .notReadable(path: path, underlyingError: error)
+    }
+  }
+
+  static func position(of statusItem: NSStatusItem) -> Double? {
+    // Read from the file directly, as CFPreferences caches a domain as missing if MenuBarAgent hasn't written it yet.
+    guard
+      let autosaveName = statusItem.autosaveName,
+      let data = try? Data(contentsOf: url),
+      let preferences = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+      let positions = preferences["TrailingItemPreferredPositions"] as? [String: Double]
+    else {
+      return nil
+    }
+
+    return positions["status:\(ProcessInfo.processInfo.processName)::\(autosaveName)"]
+  }
+}
+
+@MainActor
+final class MenuBarItemManager {
+  var hasSavedBoundaryPosition: Bool { MenuBarAgentPreferences.position(of: boundaryStatusItem) != nil }
+
   private static let positionIncrement = 0.1
-  private static let positionResolution = 1.0
-  private static let adjacencyTolerance: CGFloat = 1
-  private static let layoutSettlingAttemptLimit = 20
-  private static let layoutSettlingInterval: Duration = .milliseconds(50)
 
   private let startDate = Date.now
-  private let boundaryStatusItem: NSStatusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+  private let boundaryStatusItem: NSStatusItem
   private var spacerStatusItems: [NSStatusItem] = []
-  private var hideItemsTask: Task<Void, Never>?
-  private var spacerPlacementMethod: SpacerPlacementMethod?
   private var screenParametersObservationTask: Task<Void, Never>?
   private var isHidingItems = false
 
@@ -59,14 +78,19 @@ final class MenuBarItemManager: NSObject {
     return length > 0 ? length : nil
   }
 
-  override init() {
-    super.init()
+  init() throws {
+    try MenuBarAgentPreferences.ensureReadable()
 
+    let boundaryStatusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     boundaryStatusItem.behavior = .terminationOnRemoval
-    boundaryStatusItem.button?.isEnabled = false
     boundaryStatusItem.button?.alphaValue = 0.5
+
+    self.boundaryStatusItem = boundaryStatusItem
+
     boundaryStatusItem.button?.target = self
     boundaryStatusItem.button?.action = #selector(hideItems)
+
+    showItems()
 
     self.screenParametersObservationTask = Task { [weak self] in
       for await _ in NotificationCenter.default.notifications(
@@ -86,16 +110,12 @@ final class MenuBarItemManager: NSObject {
   }
 
   isolated deinit {
-    hideItemsTask?.cancel()
     screenParametersObservationTask?.cancel()
     removeSpacerStatusItems()
     NSStatusBar.system.removeStatusItem(boundaryStatusItem)
   }
 
   func showItems() {
-    hideItemsTask?.cancel()
-
-    self.hideItemsTask = nil
     self.isHidingItems = false
 
     removeSpacerStatusItems()
@@ -106,9 +126,6 @@ final class MenuBarItemManager: NSObject {
   }
 
   @objc func hideItems() {
-    hideItemsTask?.cancel()
-
-    self.hideItemsTask = nil
     self.isHidingItems = true
 
     guard let hidingStatusItemLength else {
@@ -127,32 +144,14 @@ final class MenuBarItemManager: NSObject {
 
     removeSpacerStatusItems()
 
-    // MenuBarAgent's preferences are only readable with Full Disk Access.
-    if let boundaryStatusItemPosition = menuBarAgentPosition(of: boundaryStatusItem) {
-      self.spacerPlacementMethod = .menuBarAgentPosition
-
+    // MenuBarAgent only saves a position for the boundary item once it has been placed, so it may be missing at first.
+    if let boundaryStatusItemPosition = MenuBarAgentPreferences.position(of: boundaryStatusItem) {
       addSpacerStatusItems(count: spacerStatusItemCount, besideBoundaryAt: boundaryStatusItemPosition)
-      widenStatusItems(to: hidingStatusItemLength)
-
-      return
+    } else {
+      Log.error("Failed to add spacer status items (no MenuBarAgent position for the boundary status item).")
     }
 
-    self.spacerPlacementMethod = .measurement
-
-    // Fall back to measuring on screen; shrink the boundary item so it stays visible while probing.
-    setLength(of: boundaryStatusItem, to: 1)
-
-    self.hideItemsTask = Task { [weak self] in
-      await self?.addMeasuredSpacerStatusItems(count: spacerStatusItemCount)
-
-      guard let self, !Task.isCancelled else {
-        return
-      }
-
-      widenStatusItems(to: hidingStatusItemLength)
-
-      self.hideItemsTask = nil
-    }
+    widenStatusItems(to: hidingStatusItemLength)
   }
 
   func toggleItemVisibility() {
@@ -168,8 +167,7 @@ final class MenuBarItemManager: NSObject {
         Boundary status item visible: \(boundaryStatusItem.isVisible)
         Boundary status item length: \(boundaryStatusItem.length)
         Boundary status item window width: \(boundaryStatusItem.button?.window?.frame.width ?? 0)
-        Boundary status item MenuBarAgent position: \(menuBarAgentPosition(of: boundaryStatusItem).map { "\($0)" } ?? "<unavailable>")
-        Spacer status item placement: \(spacerPlacementMethod?.description ?? "<none placed>")
+        Boundary status item MenuBarAgent position: \(MenuBarAgentPreferences.position(of: boundaryStatusItem).map(\.description) ?? "<unavailable>")
         Spacer status items: \(spacerStatusItems.map { "\($0.autosaveName ?? "<none>") (\($0.button?.window?.frame.width ?? 0))" }.joined(separator: ", "))
       """
     )
@@ -181,7 +179,7 @@ final class MenuBarItemManager: NSObject {
   }
 
   private func makeSpacerStatusItem(autosaveName: String, preferredPosition: Double) -> NSStatusItem {
-    // Written before `autosaveName` is set so MenuBarAgent applies it; callers encode the position in the name because
+    // Written before `autosaveName` is set so MenuBarAgent applies it; the name encodes the position because
     // MenuBarAgent ignores preferred positions for names it has already seen.
     UserDefaults.standard.set(preferredPosition, forKey: NSStatusItem.preferredPositionKey(for: autosaveName))
 
@@ -193,201 +191,14 @@ final class MenuBarItemManager: NSObject {
     return spacerStatusItem
   }
 
-  private func menuBarAgentPosition(of statusItem: NSStatusItem) -> Double? {
-    guard
-      let autosaveName = statusItem.autosaveName,
-      // Requires Full Disk Access permission.
-      let data = FileManager.default.contents(atPath: Self.menuBarPreferencesPath),
-      let preferences = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-      let positions = preferences["TrailingItemPreferredPositions"] as? [String: Double]
-    else {
-      return nil
-    }
-
-    return positions["status:\(ProcessInfo.processInfo.processName)::\(autosaveName)"]
-  }
-
   private func addSpacerStatusItems(count: Int, besideBoundaryAt boundaryStatusItemPosition: Double) {
     for index in 0..<count {
-      let preferredPosition = Self.roundedPosition(
-        boundaryStatusItemPosition + Double(index + 1) * Self.positionIncrement
-      )
+      let preferredPosition = boundaryStatusItemPosition + Double(index + 1) * Self.positionIncrement
       let autosaveName = "Spacer-\(preferredPosition.formatted(.fixedPoint(fractionLength: 1)))-\(index)"
       let spacerStatusItem = makeSpacerStatusItem(autosaveName: autosaveName, preferredPosition: preferredPosition)
 
       self.spacerStatusItems.append(spacerStatusItem)
     }
-  }
-
-  private func addMeasuredSpacerStatusItems(count: Int) async {
-    guard
-      case .settled(let boundaryStatusItemFrame) = await settledFrame(of: boundaryStatusItem),
-      let screen = boundaryStatusItem.button?.window?.screen ?? NSScreen.main
-    else {
-      if !Task.isCancelled {
-        Log.error("Failed to add measured spacer status items (unable to measure the boundary status item).")
-      }
-
-      return
-    }
-
-    guard
-      let boundaryStatusItemPosition = await measureBoundaryStatusItemPosition(
-        startingAt: screen.frame.maxX - boundaryStatusItemFrame.maxX
-      )
-    else {
-      if !Task.isCancelled {
-        Log.error("Failed to add measured spacer status items (unable to find the boundary status item's position).")
-      }
-
-      return
-    }
-
-    addSpacerStatusItems(count: count, besideBoundaryAt: boundaryStatusItemPosition)
-  }
-
-  private func measureBoundaryStatusItemPosition(startingAt startingPosition: Double) async -> Double? {
-    // MenuBarAgent orders items by stored positions (larger = further left) that only roughly track screen distance.
-    // Bracket the boundary item's position with probes on either side, then bisect to the lowest adjacent position so
-    // absent items cannot return between the boundary item and spacers; callers place spacers just above to avoid ties.
-    var lowerBound: Double?
-    var upperBound: Double?
-    var lowestAdjacentPosition: Double?
-    var position = max(Self.roundedPosition(startingPosition), 0)
-    var step = Self.initialSearchStep
-
-    for _ in 0..<Self.placementAttemptLimit {
-      guard let probeResult = await probeSpacerStatusItem(at: position) else {
-        guard !Task.isCancelled else {
-          return nil
-        }
-
-        // Frame didn't settle; retry the same position.
-        continue
-      }
-
-      let jumpDistance: Double
-
-      switch probeResult {
-      case .rightOfBoundary(let distance):
-        lowerBound = position
-        jumpDistance = distance
-
-      case .adjacent:
-        upperBound = position
-        lowestAdjacentPosition = position
-        jumpDistance = 0
-
-      case .leftOfNextItem(let distance):
-        upperBound = position
-        jumpDistance = distance
-
-      case .overflowedLeft:
-        upperBound = position
-        jumpDistance = 0
-      }
-
-      if let lowerBound, let upperBound {
-        if let lowestAdjacentPosition, upperBound - lowerBound <= Self.positionResolution {
-          return lowestAdjacentPosition
-        }
-
-        // Autosave names quantize positions to `positionIncrement`, so stop when no distinct midpoint exists.
-        let midpoint = Self.roundedPosition((lowerBound + upperBound) / 2)
-
-        guard midpoint > lowerBound, midpoint < upperBound else {
-          return lowestAdjacentPosition
-        }
-
-        position = midpoint
-
-      } else if let lowerBound {
-        position = Self.roundedPosition(lowerBound + max(step, jumpDistance))
-        step *= 2
-
-      } else if let upperBound {
-        guard upperBound > 0 else {
-          return lowestAdjacentPosition
-        }
-
-        position = max(Self.roundedPosition(upperBound - max(step, jumpDistance)), 0)
-        step *= 2
-      }
-    }
-
-    return lowestAdjacentPosition
-  }
-
-  private func probeSpacerStatusItem(at position: Double) async -> ProbeResult? {
-    let autosaveName = "Probe-\(position.formatted(.fixedPoint(fractionLength: 1)))"
-    let spacerStatusItem = makeSpacerStatusItem(autosaveName: autosaveName, preferredPosition: position)
-    let settlingResult = await settledFrame(of: spacerStatusItem)
-    let boundaryStatusItemFrame = boundaryStatusItem.button?.window?.frame
-
-    removeSpacerStatusItem(spacerStatusItem)
-
-    guard
-      !Task.isCancelled,
-      let boundaryStatusItemFrame,
-      !boundaryStatusItemFrame.isEmpty
-    else {
-      return nil
-    }
-
-    switch settlingResult {
-    case .settled(let spacerStatusItemFrame):
-      // Positive if left of the boundary with a gap; negative if overlapping or to its right.
-      let gap = boundaryStatusItemFrame.minX - spacerStatusItemFrame.maxX
-
-      if gap <= -Self.adjacencyTolerance {
-        return .rightOfBoundary(distance: abs(gap))
-      }
-
-      if gap < Self.adjacencyTolerance {
-        return .adjacent
-      }
-
-      return .leftOfNextItem(distance: gap)
-
-    case .notLaidOut:
-      // MenuBarAgent drops items from left to right when out of space, so an unplaced probe is too far left.
-      return .overflowedLeft
-
-    case .unsettled:
-      return nil
-    }
-  }
-
-  private func settledFrame(of statusItem: NSStatusItem) async -> FrameSettlingResult {
-    var previousFrame: CGRect?
-    var hasSeenNonEmptyFrame = false
-
-    for _ in 0..<Self.layoutSettlingAttemptLimit {
-      let frame = statusItem.button?.window?.frame
-
-      if let frame, !frame.isEmpty {
-        if frame == previousFrame {
-          return .settled(frame)
-        }
-
-        hasSeenNonEmptyFrame = true
-      }
-
-      previousFrame = frame
-
-      do {
-        try await Task.sleep(for: Self.layoutSettlingInterval)
-      } catch {
-        return .unsettled
-      }
-    }
-
-    return hasSeenNonEmptyFrame ? .unsettled : .notLaidOut
-  }
-
-  private static func roundedPosition(_ position: Double) -> Double {
-    let scale = (1 / positionIncrement).rounded()
-    return (position * scale).rounded() / scale
   }
 
   private func widenStatusItems(to length: CGFloat) {
@@ -399,26 +210,22 @@ final class MenuBarItemManager: NSObject {
   private func setLength(of statusItem: NSStatusItem, to length: CGFloat) {
     statusItem.length = length
 
+    // Compensate for button padding so the window width doesn't exceed the half-display limit.
     if let windowWidth = statusItem.button?.window?.frame.width, windowWidth > length {
       statusItem.length -= windowWidth - length
     }
   }
 
-  private func removeSpacerStatusItem(_ statusItem: NSStatusItem) {
-    NSStatusBar.system.removeStatusItem(statusItem)
-
-    if let autosaveName = statusItem.autosaveName {
-      UserDefaults.standard.removeObject(forKey: NSStatusItem.preferredPositionKey(for: autosaveName))
-    }
-  }
-
   private func removeSpacerStatusItems() {
     for spacerStatusItem in spacerStatusItems {
-      removeSpacerStatusItem(spacerStatusItem)
+      NSStatusBar.system.removeStatusItem(spacerStatusItem)
+
+      if let autosaveName = spacerStatusItem.autosaveName {
+        UserDefaults.standard.removeObject(forKey: NSStatusItem.preferredPositionKey(for: autosaveName))
+      }
     }
 
     self.spacerStatusItems.removeAll()
-    self.spacerPlacementMethod = nil
   }
 }
 
@@ -427,9 +234,19 @@ final class AppDelegate: NSObject, AgentDelegate {
   private var menuBarItemManager: MenuBarItemManager?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
-    self.menuBarItemManager = MenuBarItemManager()
+    do {
+      let menuBarItemManager = try MenuBarItemManager()
 
-    menuBarItemManager?.hideItems()
+      // Leave items visible on first run so the boundary item can be positioned before hiding.
+      if menuBarItemManager.hasSavedBoundaryPosition {
+        menuBarItemManager.hideItems()
+      }
+
+      self.menuBarItemManager = menuBarItemManager
+    } catch {
+      Log.error(error.localizedDescription)
+      exit(EXIT_FAILURE)
+    }
   }
 
   func applicationWillTerminate(_ notification: Notification) {
