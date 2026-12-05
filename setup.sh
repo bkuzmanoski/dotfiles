@@ -754,7 +754,9 @@ utiluti type set public.css com.microsoft.VSCode
 utiluti type set public.json com.microsoft.VSCode
 utiluti type set public.mpeg-2-transport-stream com.microsoft.VSCode
 utiluti type set public.svg-image com.google.Chrome
-utiluti type set public.yaml com.microsoft.VSCode #
+utiluti type set public.yaml com.microsoft.VSCode
+
+defaults_write com.peetzweg.opensidecar.mac lowlatency -bool false
 
 defaults_write com.superultra.Homerow auto-activate-mission-control -bool false #
 defaults_write com.superultra.Homerow non-search-shortcut -string "⌥⇧Space"     # Set Clicking keyboard shortcut to ⌥⇧␣
