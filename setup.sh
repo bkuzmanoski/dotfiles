@@ -445,49 +445,49 @@ defaults_write com.apple.bird com.apple.clouddocs.unshared.moveOut.suppress -boo
 defaults_write --currentHost com.apple.controlcenter NowPlaying -int 8 # Hide Now Playing in Menu Bar
 defaults_write --currentHost com.apple.controlcenter WiFi -int 8       # Hide Wi-Fi in Menu Bar
 
-defaults_write com.apple.dock autohide-time-modifier -float 0.15     # Increase Dock show/hide animation speed
-defaults_write com.apple.dock mineffect -string "scale"              # Set minimize/maximize window effect to "scale"
-defaults_write com.apple.dock mru-spaces -bool false                 # Disable automatic rearranging of Spaces based on most recent use
-defaults_write com.apple.dock persistent-apps -array                 # Clear default Dock items
-defaults_write com.apple.dock show-recents -bool false               #
+defaults_write com.apple.dock autohide-time-modifier -float 0.15 # Increase Dock show/hide animation speed
+defaults_write com.apple.dock mineffect -string "scale"          # Set minimize/maximize window effect to "scale"
+defaults_write com.apple.dock mru-spaces -bool false             # Disable automatic rearranging of Spaces based on most recent use
+defaults_write com.apple.dock persistent-apps -array             # Clear default Dock items
+defaults_write com.apple.dock show-recents -bool false
 defaults_write com.apple.dock showAppExposeGestureEnabled -bool true # Enable app exposé with multi-finger swipe down
 defaults_write com.apple.dock showhidden -bool true                  # Make hidden app icons translucent in Dock
 defaults_write com.apple.dock size-immutable -bool true              # Prevent changes to Dock icon size
 defaults_write com.apple.dock tilesize -int 48                       # Set Dock icon size to 48 pixels
 defaults_write com.apple.dock wvous-br-corner -int 1                 # Disable bottom-right hot corner (default is Quick Note)
-add_app_to_dock "/System/Applications/Mail.app"                      #
-add_app_to_dock "/Applications/Google Chrome.app"                    #
-add_app_to_dock "/Applications/Figma.app"                            #
-add_app_to_dock "/Applications/Visual Studio Code.app"               #
-add_app_to_dock "/Applications/Ghostty.app"                          #
+add_app_to_dock "/System/Applications/Mail.app"
+add_app_to_dock "/Applications/Google Chrome.app"
+add_app_to_dock "/Applications/Figma.app"
+add_app_to_dock "/Applications/Visual Studio Code.app"
+add_app_to_dock "/Applications/Ghostty.app"
 
-defaults_write com.apple.finder _FXShowPosixPathInTitle -bool true                                           #
-defaults_write com.apple.finder _FXSortFoldersFirst -bool true                                               #
-defaults_write com.apple.finder FK_AppCentricShowSidebar -bool false                                         # Hide sidebar in open/save dialogs
-defaults_write com.apple.finder FXDefaultSearchScope -string "SCcf"                                          # Set default search scope to current folder
-defaults_write com.apple.finder FXEnableExtensionChangeWarning -bool false                                   #
+defaults_write com.apple.finder _FXShowPosixPathInTitle -bool true
+defaults_write com.apple.finder _FXSortFoldersFirst -bool true
+defaults_write com.apple.finder FK_AppCentricShowSidebar -bool false # Hide sidebar in open/save dialogs
+defaults_write com.apple.finder FXDefaultSearchScope -string "SCcf"  # Set default search scope to current folder
+defaults_write com.apple.finder FXEnableExtensionChangeWarning -bool false
 defaults_write com.apple.finder FXPreferredViewStyle -string "Nlsv"                                          # Set default view to list view
 defaults_write com.apple.finder NewWindowTarget -string "PfHm"                                               # Open new windows in Home folder
 defaults_write com.apple.finder "NSToolbar Configuration Browser" -dict-add "TB Item Identifiers" "<array/>" # Clear default toolbar items
-defaults_write com.apple.finder NSUserKeyEquivalents -dict-add "Close All" "@q"                              #
-defaults_write com.apple.finder ShowHardDrivesOnDesktop -bool false                                          #
-defaults_write com.apple.finder ShowMountedServersOnDesktop -bool false                                      #
-defaults_write com.apple.finder ShowRecentTags -bool false                                                   #
-defaults_write com.apple.finder ShowRemovableMediaOnDesktop -bool false                                      #
-defaults_write com.apple.finder ShowSidebar -bool false                                                      #
-defaults_write com.apple.finder ShowStatusBar -bool true                                                     #
-defaults_write com.apple.finder WarnOnEmptyTrash -bool false                                                 #
-defaults_replace com.apple.finder DesktopViewSettings.IconViewSettings.arrangeBy -string "grid"              #
+defaults_write com.apple.finder NSUserKeyEquivalents -dict-add "Close All" "@q"
+defaults_write com.apple.finder ShowHardDrivesOnDesktop -bool false
+defaults_write com.apple.finder ShowMountedServersOnDesktop -bool false
+defaults_write com.apple.finder ShowRecentTags -bool false
+defaults_write com.apple.finder ShowRemovableMediaOnDesktop -bool false
+defaults_write com.apple.finder ShowSidebar -bool false
+defaults_write com.apple.finder ShowStatusBar -bool true
+defaults_write com.apple.finder WarnOnEmptyTrash -bool false
+defaults_replace com.apple.finder DesktopViewSettings.IconViewSettings.arrangeBy -string "grid"
 
 defaults_write com.apple.HIToolbox AppleFnUsageType -int 0 # Disable showing Emoji & Symbols when pressing 🌐︎ key
 
 defaults_write com.apple.mail NSUserKeyEquivalents -dict-add "Mailbox Search" "@f" # Map "Mailbox Search" keyboard shortcut to ⌘F
 defaults_write com.apple.mail NSUserKeyEquivalents -dict-add "Find…" "\U0000"      # Remove keyboard shortcut for "Find…" (conflicts with ⌘F)
 
-defaults_write com.apple.mail AutoReplyFormat -bool true                                                                                        # Use the same message format as the original message when responding
-defaults_write com.apple.mail CategoriesEnabledByDefault -bool false                                                                            # Turn off "Show Mail Categories"
-defaults_write com.apple.mail SendFormat -string "Plain"                                                                                        #
-defaults_write "${HOME}/Library/Group Containers/group.com.apple.mail/Library/Preferences/group.com.apple.mail.plist" UndoSendDelayTime -int 0  #
+defaults_write com.apple.mail AutoReplyFormat -bool true             # Use the same message format as the original message when responding
+defaults_write com.apple.mail CategoriesEnabledByDefault -bool false # Turn off "Show Mail Categories"
+defaults_write com.apple.mail SendFormat -string "Plain"
+defaults_write "${HOME}/Library/Group Containers/group.com.apple.mail/Library/Preferences/group.com.apple.mail.plist" UndoSendDelayTime -int 0
 defaults_write "${HOME}/Library/Group Containers/group.com.apple.mail/Library/Preferences/group.com.apple.mail.plist" MarkAsReadBehavior -int 3 # Mark all messages as read when entering a conversation
 
 defaults_write com.apple.Safari IncludeDevelopMenu -bool true
@@ -496,10 +496,10 @@ defaults_write com.apple.Siri StatusMenuVisible -bool false # Hide Siri in Menu 
 
 defaults_write com.apple.Spotlight EnabledPreferenceRules -array "System.iphoneApps" # Hide iPhone apps in Spotlight
 
-defaults_write com.apple.TextEdit NSFixedPitchFont -string "JetBrainsMono-Regular"           #
-defaults_write com.apple.TextEdit NSFixedPitchFontSize -int 13                               #
+defaults_write com.apple.TextEdit NSFixedPitchFont -string "JetBrainsMono-Regular"
+defaults_write com.apple.TextEdit NSFixedPitchFontSize -int 13
 defaults_write com.apple.TextEdit NSShowAppCentricOpenPanelInsteadOfUntitledFile -bool false # Open a blank document on launch
-defaults_write com.apple.TextEdit RichText -bool false                                       #
+defaults_write com.apple.TextEdit RichText -bool false
 
 defaults_write com.apple.TextInputMenu visible -bool false
 
@@ -510,22 +510,22 @@ defaults_write com.apple.universalaccess closeViewZoomScreenShareEnabledKey -boo
 
 defaults_write com.apple.usernotificationsd RemoteNotifications.isEnabled -bool false # Disable notifications from iPhone
 
-defaults_write com.apple.WindowManager EnableStandardClickToShowDesktop -bool false #
-defaults_write com.apple.WindowManager EnableTilingByEdgeDrag -bool false           # Disable window tiling when dragging to screen edge (can still hold ⌥ to tile)
-defaults_write com.apple.WindowManager EnableTopTilingByEdgeDrag -bool false        # Disable window tiling when dragging to top edge (can still hold ⌥ to tile)
+defaults_write com.apple.WindowManager EnableStandardClickToShowDesktop -bool false
+defaults_write com.apple.WindowManager EnableTilingByEdgeDrag -bool false    # Disable window tiling when dragging to screen edge (can still hold ⌥ to tile)
+defaults_write com.apple.WindowManager EnableTopTilingByEdgeDrag -bool false # Disable window tiling when dragging to top edge (can still hold ⌥ to tile)
 
-defaults_write NSGlobalDomain AppleActionOnDoubleClick -string "Fill"         # Set title bar double-click action to maximize window
-defaults_write NSGlobalDomain AppleEnableSwipeNavigateWithScrolls -bool false #
-defaults_write NSGlobalDomain AppleKeyboardUIMode -int 2                      # Enable keyboard navigation
-defaults_write NSGlobalDomain AppleMenuBarVisibleInFullscreen -bool true      #
-defaults_write NSGlobalDomain ApplePressAndHoldEnabled -bool false            # Disable press-and-hold for keys in favor of key repeat
-defaults_write NSGlobalDomain AppleReduceDesktopTinting -bool true            # Don't tint window background with wallpaper color
-defaults_write NSGlobalDomain AppleShowAllExtensions -bool true               #
-defaults_write NSGlobalDomain AppleShowAllFiles -bool true                    #
-defaults_write NSGlobalDomain AppleShowScrollBars -string "WhenScrolling"     #
-defaults_write NSGlobalDomain com.apple.trackpad.forceClick -bool false       # Disable Dictionary lookup with force click on Trackpad
-defaults_write NSGlobalDomain InitialKeyRepeat -int 15                        # Decrease delay before key starts repeating
-defaults_write NSGlobalDomain KeyRepeat -int 2                                # Increase key repeat rate
+defaults_write NSGlobalDomain AppleActionOnDoubleClick -string "Fill" # Set title bar double-click action to maximize window
+defaults_write NSGlobalDomain AppleEnableSwipeNavigateWithScrolls -bool false
+defaults_write NSGlobalDomain AppleKeyboardUIMode -int 2 # Enable keyboard navigation
+defaults_write NSGlobalDomain AppleMenuBarVisibleInFullscreen -bool true
+defaults_write NSGlobalDomain ApplePressAndHoldEnabled -bool false # Disable press-and-hold for keys in favor of key repeat
+defaults_write NSGlobalDomain AppleReduceDesktopTinting -bool true # Don't tint window background with wallpaper color
+defaults_write NSGlobalDomain AppleShowAllExtensions -bool true
+defaults_write NSGlobalDomain AppleShowAllFiles -bool true
+defaults_write NSGlobalDomain AppleShowScrollBars -string "WhenScrolling"
+defaults_write NSGlobalDomain com.apple.trackpad.forceClick -bool false # Disable Dictionary lookup with force click on Trackpad
+defaults_write NSGlobalDomain InitialKeyRepeat -int 15                  # Decrease delay before key starts repeating
+defaults_write NSGlobalDomain KeyRepeat -int 2                          # Increase key repeat rate
 defaults_write NSGlobalDomain NSAppleMenuAllowedItems -array \
   -int 0 \
   -int 1936680564 \
@@ -543,33 +543,33 @@ defaults_write NSGlobalDomain NSAppleMenuAllowedItems -array \
   -int 1936483696 \
   -int 1936749167 \
   -int 1937339251 # Hide "Ask Siri" from context menus
-defaults_write NSGlobalDomain NSAutomaticCapitalizationEnabled -bool false     #
+defaults_write NSGlobalDomain NSAutomaticCapitalizationEnabled -bool false
 defaults_write NSGlobalDomain NSAutomaticPeriodSubstitutionEnabled -bool false # Don't add full stop with double space
-defaults_write NSGlobalDomain NSAutomaticSpellingCorrectionEnabled -bool false #
-defaults_write NSGlobalDomain NSAutomaticWindowAnimationsEnabled -bool false   #
-defaults_write NSGlobalDomain NSGlassTintAmount -float 1                       #
-defaults_write NSGlobalDomain NSNavPanelExpandedStateForSaveMode -bool true    # Expand save panel by default
-defaults_write NSGlobalDomain NavPanelFileListModeForOpenMode -int 2           # Set open panel view to list view
-defaults_write NSGlobalDomain NSNavPanelFileListModeForOpenMode2 -int 2        #
-defaults_write NSGlobalDomain NSNavPanelFileLastListModeForOpenModeKey -int 2  #
-defaults_write NSGlobalDomain NavPanelFileListModeForSaveMode -int 2           # Set save panel view to list view
-defaults_write NSGlobalDomain NSNavPanelFileListModeForSaveMode2 -int 2        #
-defaults_write NSGlobalDomain NSNavPanelFileLastListModeForSaveModeKey -int 2  #
-defaults_write NSGlobalDomain NSInitialToolTipDelay -int 300                   #
-set_system_hotkey 79 "true" 65535 123 8650752                                  # Enable Move left a space (⌃←)
-set_system_hotkey 81 "true" 65535 124 8650752                                  # Enable Move right a space (⌃→)
-set_system_hotkey 118 "true" 65535 18 262144                                   # Enable Switch to Desktop 1 (⌃1)
-set_system_hotkey 119 "true" 65535 19 262144                                   # Enable Switch to Desktop 2 (⌃2)
-set_system_hotkey 120 "true" 65535 20 262144                                   # Enable Switch to Desktop 3 (⌃3)
-set_system_hotkey 28 "false" 51 20 1179648                                     # Disable Save picture of screen as a file
-set_system_hotkey 29 "false" 51 20 1441792                                     # Disable Copy picture of screen to the clipboard
-set_system_hotkey 30 "false" 52 21 1179648                                     # Disable Save picture of selected area as a file
-set_system_hotkey 31 "false" 52 21 1441792                                     # Disable Copy picture of selected area to the clipboard
-set_system_hotkey 184 "false" 53 23 1179648                                    # Disable Screenshot and recording options
-set_system_hotkey 261 "false" 54 22 1179648                                    # Disable Ask Siri about selected area
-set_system_hotkey 263 "false" 65535 80 10354688                                # Disable Ask Siri about active window (and re-map the hotkey to ⌃⌥⇧⌘F19 because macOS likes to re-enable it without asking; default hotkey: `32 49 1179648`)
-set_system_hotkey 64 "false" 32 49 1048576                                     # Disable Show Spotlight search
-set_system_hotkey 65 "false" 32 49 1572864                                     # Disable Show Finder search window
+defaults_write NSGlobalDomain NSAutomaticSpellingCorrectionEnabled -bool false
+defaults_write NSGlobalDomain NSAutomaticWindowAnimationsEnabled -bool false
+defaults_write NSGlobalDomain NSGlassTintAmount -float 1
+defaults_write NSGlobalDomain NSNavPanelExpandedStateForSaveMode -bool true # Expand save panel by default
+defaults_write NSGlobalDomain NavPanelFileListModeForOpenMode -int 2        # Set open panel view to list view
+defaults_write NSGlobalDomain NSNavPanelFileListModeForOpenMode2 -int 2
+defaults_write NSGlobalDomain NSNavPanelFileLastListModeForOpenModeKey -int 2
+defaults_write NSGlobalDomain NavPanelFileListModeForSaveMode -int 2 # Set save panel view to list view
+defaults_write NSGlobalDomain NSNavPanelFileListModeForSaveMode2 -int 2
+defaults_write NSGlobalDomain NSNavPanelFileLastListModeForSaveModeKey -int 2
+defaults_write NSGlobalDomain NSInitialToolTipDelay -int 300
+set_system_hotkey 79 "true" 65535 123 8650752   # Enable Move left a space (⌃←)
+set_system_hotkey 81 "true" 65535 124 8650752   # Enable Move right a space (⌃→)
+set_system_hotkey 118 "true" 65535 18 262144    # Enable Switch to Desktop 1 (⌃1)
+set_system_hotkey 119 "true" 65535 19 262144    # Enable Switch to Desktop 2 (⌃2)
+set_system_hotkey 120 "true" 65535 20 262144    # Enable Switch to Desktop 3 (⌃3)
+set_system_hotkey 28 "false" 51 20 1179648      # Disable Save picture of screen as a file
+set_system_hotkey 29 "false" 51 20 1441792      # Disable Copy picture of screen to the clipboard
+set_system_hotkey 30 "false" 52 21 1179648      # Disable Save picture of selected area as a file
+set_system_hotkey 31 "false" 52 21 1441792      # Disable Copy picture of selected area to the clipboard
+set_system_hotkey 184 "false" 53 23 1179648     # Disable Screenshot and recording options
+set_system_hotkey 261 "false" 54 22 1179648     # Disable Ask Siri about selected area
+set_system_hotkey 263 "false" 65535 80 10354688 # Disable Ask Siri about active window (and re-map the hotkey to ⌃⌥⇧⌘F19 because macOS likes to re-enable it without asking; default hotkey: `32 49 1179648`)
+set_system_hotkey 64 "false" 32 49 1048576      # Disable Show Spotlight search
+set_system_hotkey 65 "false" 32 49 1572864      # Disable Show Finder search window
 
 write_file "${HOME}/Library/DefaultKeyBinding.dict" <<-"EOF"
 	{
@@ -648,8 +648,8 @@ defaults_write com.apple.Safari NSUserKeyEquivalents -dict-add "Close Web Inspec
 defaults_write com.apple.Safari NSUserKeyEquivalents -dict-add "Show Web Inspector" "\$@i"  # Map "Show Web Inspector" keyboard shortcut to ⇧⌘I
 defaults_write com.apple.Safari UserStyleSheetLocationURLString -string "${SCRIPT_DIR}/safari/user-styles.css"
 
-defaults_write com.canva.affinity com.canva.affinity.scheme.uimode -int 2                # Set UI mode to "Default OS"
-defaults_write com.canva.affinity com.canva.affinity.HomeScreenShowOnStartUp -bool false #
+defaults_write com.canva.affinity com.canva.affinity.scheme.uimode -int 2 # Set UI mode to "Default OS"
+defaults_write com.canva.affinity com.canva.affinity.HomeScreenShowOnStartUp -bool false
 
 defaults_write com.colliderli.iina actionAfterLaunch -int 2
 defaults_write com.colliderli.iina controlBarToolbarButtons -array 6 0
@@ -739,12 +739,12 @@ if initialize_app com.kyome.Neo.RunCat "${HOME}/Library/Containers/com.kyome.Neo
   defaults_write_json_data com.kyome.Neo.RunCat SYSTEM_METRICS_CONFIGURATION '{"monitorsBattery":false,"monitorsMemory":true,"monitorsNetwork":true,"monitorsStorage":false}'
 fi
 
-defaults_write com.lwouis.alt-tab-macos "NSStatusItem VisibleCC Item-0" -int 0 #
-defaults_write com.lwouis.alt-tab-macos appearanceStyle -int 2                 # Set appearance to "Titles"
-defaults_write com.lwouis.alt-tab-macos appearanceVisibility -int 1            # Set appearance visibility to "High"
-defaults_write com.lwouis.alt-tab-macos hideAppBadges -bool true               #
-defaults_write com.lwouis.alt-tab-macos hideSpaceNumberLabels -bool true       #
-defaults_write com.lwouis.alt-tab-macos hideStatusIcons -bool true             #
+defaults_write com.lwouis.alt-tab-macos "NSStatusItem VisibleCC Item-0" -int 0
+defaults_write com.lwouis.alt-tab-macos appearanceStyle -int 2      # Set appearance to "Titles"
+defaults_write com.lwouis.alt-tab-macos appearanceVisibility -int 1 # Set appearance visibility to "High"
+defaults_write com.lwouis.alt-tab-macos hideAppBadges -bool true
+defaults_write com.lwouis.alt-tab-macos hideSpaceNumberLabels -bool true
+defaults_write com.lwouis.alt-tab-macos hideStatusIcons -bool true
 defaults_write com.lwouis.alt-tab-macos windowDisplayDelay -int 0
 
 utiluti type set com.microsoft.typescript com.microsoft.VSCode
@@ -758,10 +758,10 @@ utiluti type set public.yaml com.microsoft.VSCode
 
 defaults_write com.peetzweg.opensidecar.mac lowlatency -bool false
 
-defaults_write com.superultra.Homerow auto-activate-mission-control -bool false #
-defaults_write com.superultra.Homerow non-search-shortcut -string "⌥⇧Space"     # Set Clicking keyboard shortcut to ⌥⇧␣
-defaults_write com.superultra.Homerow scroll-shortcut -string ""                # Disable Scrolling keyboard shortcut
-defaults_write com.superultra.Homerow show-menubar-icon -bool false             #
+defaults_write com.superultra.Homerow auto-activate-mission-control -bool false
+defaults_write com.superultra.Homerow non-search-shortcut -string "⌥⇧Space" # Set Clicking keyboard shortcut to ⌥⇧␣
+defaults_write com.superultra.Homerow scroll-shortcut -string ""            # Disable Scrolling keyboard shortcut
+defaults_write com.superultra.Homerow show-menubar-icon -bool false
 
 if initialize_app me.damir.dropover-mac "${HOME}/Library/Containers/me.damir.dropover-mac"; then
   defaults_write me.damir.dropover-mac NotchDragEnabled -bool false
