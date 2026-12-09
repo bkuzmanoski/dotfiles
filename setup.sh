@@ -514,6 +514,7 @@ defaults_write com.apple.WindowManager EnableStandardClickToShowDesktop -bool fa
 defaults_write com.apple.WindowManager EnableTilingByEdgeDrag -bool false    # Disable window tiling when dragging to screen edge (can still hold ⌥ to tile)
 defaults_write com.apple.WindowManager EnableTopTilingByEdgeDrag -bool false # Disable window tiling when dragging to top edge (can still hold ⌥ to tile)
 
+defaults_write NSGlobalDomain _HIHideMenuBar -bool false
 defaults_write NSGlobalDomain AppleActionOnDoubleClick -string "Fill" # Set title bar double-click action to maximize window
 defaults_write NSGlobalDomain AppleEnableSwipeNavigateWithScrolls -bool false
 defaults_write NSGlobalDomain AppleKeyboardUIMode -int 2 # Enable keyboard navigation
@@ -759,8 +760,9 @@ utiluti type set public.yaml com.microsoft.VSCode
 defaults_write com.peetzweg.opensidecar.mac lowlatency -bool false
 
 defaults_write com.superultra.Homerow auto-activate-mission-control -bool false
-defaults_write com.superultra.Homerow non-search-shortcut -string "⌥⇧Space" # Set Clicking keyboard shortcut to ⌥⇧␣
-defaults_write com.superultra.Homerow scroll-shortcut -string ""            # Disable Scrolling keyboard shortcut
+defaults_write com.superultra.Homerow chain-clicks -bool true
+defaults_write com.superultra.Homerow non-search-shortcut -string "⌥⇧Space"
+defaults_write com.superultra.Homerow scroll-shortcut -string ""
 defaults_write com.superultra.Homerow show-menubar-icon -bool false
 
 if initialize_app me.damir.dropover-mac "${HOME}/Library/Containers/me.damir.dropover-mac"; then
