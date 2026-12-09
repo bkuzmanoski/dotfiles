@@ -293,6 +293,8 @@ final class AppDelegate: NSObject, AgentDelegate {
   private var eventTap: EventTap?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
+    AXUIElement.setGlobalMessagingTimeout(seconds: 1.0)
+
     do {
       let eventTap = try EventTap(location: .cgSessionEventTap, filtering: [.rightMouseDown])
       eventTap.eventHandler = { [weak self] event in self?.handleEvent(event) ?? false }
@@ -303,8 +305,6 @@ final class AppDelegate: NSObject, AgentDelegate {
       Log.error(error.localizedDescription)
       exit(EXIT_FAILURE)
     }
-
-    AXUIElement.setGlobalMessagingTimeout(seconds: 1.0)
   }
 
   func applicationWillTerminate(_ notification: Notification) {

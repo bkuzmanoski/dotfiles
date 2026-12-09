@@ -1,6 +1,7 @@
-// Shared: Comparable EventTap Log NSScreen ScreenCapturePermission SkyLightFramework Spaces
+// Shared: Comparable EventTap Log NSScreen ScreenCapturePermission SingleInstanceLock SkyLightFramework Spaces
 
 import ScreenCaptureKit
+import System
 
 enum Configuration {
   static let subsystem = "industries.britown.MeasurePixels"
@@ -1447,37 +1448,30 @@ enum IPCCommand {
 
   static let notificationName = Notification.Name("\(Configuration.subsystem).IPCCommand")
 
+  private static let notificationUserInfoKey = "command"
+
   init?(userInfo: [AnyHashable: Any]?) {
-    guard let userInfo = userInfo as? [String: String] else {
+    guard
+      let appModeRawValue = userInfo?[Self.notificationUserInfoKey] as? String,
+      let appMode = AppMode(rawValue: appModeRawValue)
+    else {
       return nil
     }
 
-    switch userInfo["command"] {
-    case "activate":
-      guard let appModeRawValue = userInfo["appMode"], let appMode = AppMode(rawValue: appModeRawValue) else {
-        return nil
-      }
-
-      self = .activate(appMode: appMode)
-
-    default:
-      return nil
-    }
+    self = .activate(appMode: appMode)
   }
 
   func send() {
-    var userInfo: [String: String] = [:]
+    let notificationUserInfoValue: String
 
     switch self {
-    case .activate(let appMode):
-      userInfo["command"] = "activate"
-      userInfo["appMode"] = appMode.rawValue
+    case .activate(let appMode): notificationUserInfoValue = appMode.rawValue
     }
 
     DistributedNotificationCenter.default().postNotificationName(
       Self.notificationName,
       object: nil,
-      userInfo: userInfo,
+      userInfo: [Self.notificationUserInfoKey: notificationUserInfoValue],
       deliverImmediately: true
     )
   }
@@ -1522,36 +1516,31 @@ enum MeasurePixels {
       }
     }
 
-    guard let executablePath = CommandLine.arguments.first else {
-      Log.error("Executable path not found in command line arguments.")
+    let singleInstanceLock: SingleInstanceLock
+
+    do {
+      singleInstanceLock = try SingleInstanceLock(
+        path: FilePath(
+          URL.temporaryDirectory.appending(path: "\(Configuration.subsystem).lock").path(percentEncoded: false)
+        )
+      )
+
+    } catch SingleInstanceLock.Error.instanceAlreadyRunning {
+      IPCCommand.activate(appMode: appMode).send()
+      exit(EXIT_SUCCESS)
+
+    } catch {
+      Log.error(error.localizedDescription)
       exit(EXIT_FAILURE)
     }
 
-    let currentProcessIdentifier = ProcessInfo.processInfo.processIdentifier
-    let currentExecutableURL = URL(filePath: executablePath).resolvingSymlinksInPath().standardizedFileURL
-    let existingInstance = NSWorkspace.shared.runningApplications.first { runningApplication in
-      guard
-        !runningApplication.isTerminated,
-        runningApplication.processIdentifier != currentProcessIdentifier,
-        let executableURL = runningApplication.executableURL?.resolvingSymlinksInPath().standardizedFileURL
-      else {
-        return false
-      }
+    let delegate = AppDelegate(appMode: appMode)
+    let application = NSApplication.shared
+    application.delegate = delegate
+    application.setActivationPolicy(.accessory)
 
-      return executableURL == currentExecutableURL
-    }
-
-    if existingInstance == nil {
-      let delegate = AppDelegate(appMode: appMode)
-      let application = NSApplication.shared
-      application.delegate = delegate
-      application.setActivationPolicy(.accessory)
-
-      withExtendedLifetime(delegate) {
-        application.run()
-      }
-    } else {
-      IPCCommand.activate(appMode: appMode).send()
+    withExtendedLifetime((singleInstanceLock, delegate)) {
+      application.run()
     }
   }
 }

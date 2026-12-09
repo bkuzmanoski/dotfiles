@@ -352,7 +352,6 @@ final class FocusManager {
     }
 
     refreshDisplayBounds()
-    AXUIElement.setGlobalMessagingTimeout(seconds: 0.5)
 
     eventTap.eventObserver = { [weak self] event in
       self?.handleCGEvent(event)
@@ -712,6 +711,8 @@ final class AppDelegate: NSObject, AgentDelegate {
   private var focusManager: FocusManager?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
+    AXUIElement.setGlobalMessagingTimeout(seconds: 0.5)
+
     do {
       self.focusManager = try FocusManager(
         hoverDelay: Configuration.hoverDelay,
