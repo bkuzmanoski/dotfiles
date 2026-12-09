@@ -989,8 +989,8 @@ final class MeasurementSession {
     self.displayID = displayID
     self.currentSpaceID = currentSpaceID
 
-    self.workspaceObservationTask = Task {
-      await withDiscardingTaskGroup { [weak self] group in
+    self.workspaceObservationTask = Task { [weak self] in
+      await withDiscardingTaskGroup { group in
         group.addTask {
           for await _ in NotificationCenter.default.notifications(
             named: NSApplication.didChangeScreenParametersNotification

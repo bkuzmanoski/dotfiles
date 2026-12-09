@@ -65,8 +65,8 @@ final class EventTap {
 
     try createTap()
 
-    self.restoreTriggersObservationTask = Task {
-      await withDiscardingTaskGroup { [weak self] group in
+    self.restoreTriggersObservationTask = Task { [weak self] in
+      await withDiscardingTaskGroup { group in
         for restoreTrigger in Self.restoreTriggers {
           group.addTask {
             for await _ in restoreTrigger.center.notifications(named: restoreTrigger.name) {

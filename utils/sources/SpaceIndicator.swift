@@ -223,8 +223,31 @@ final class SpaceIndicatorModel {
     self.skyLightFramework = skyLightFramework
     self.monitoringTask = Task { [weak self] in
       await withDiscardingTaskGroup { group in
-        group.addTask { await self?.monitorSpaces() }
-        group.addTask { await self?.monitorAppTerminations() }
+        group.addTask {
+          guard let events = await self?.spaceMonitor.events() else {
+            return
+          }
+
+          for await event in events {
+            await self?.handleSpaceEvent(event)
+          }
+        }
+
+        group.addTask {
+          for await notification in NSWorkspace.shared.notificationCenter.notifications(
+            named: NSWorkspace.didTerminateApplicationNotification
+          ) {
+            guard
+              let processIdentifier =
+                (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?
+                .processIdentifier
+            else {
+              continue
+            }
+
+            await self?.handleAppTerminated(processIdentifier: processIdentifier)
+          }
+        }
       }
     }
 
@@ -304,40 +327,31 @@ final class SpaceIndicatorModel {
     return lines
   }
 
-  private func monitorSpaces() async {
-    for await event in spaceMonitor.events() {
-      switch event {
-      case .spacesChanged: scheduleRefresh()
-      case .mainScreenChanged: self.mainScreenDisplayIdentifier = NSScreen.main?.displayIdentifier
-      case .currentSpaceChanged(let spaceID): handleCurrentSpaceChanged(spaceID: spaceID)
-      case .windowAdded(let windowID, let spaceID): handleWindowAdded(windowID: windowID, spaceID: spaceID)
-      case .windowRemoved(let windowID, let spaceID): handleWindowRemoved(windowID: windowID, spaceID: spaceID)
-      }
+  private func handleSpaceEvent(_ event: SpaceMonitor.Event) {
+    switch event {
+    case .spacesChanged: scheduleRefresh()
+    case .mainScreenChanged: self.mainScreenDisplayIdentifier = NSScreen.main?.displayIdentifier
+    case .currentSpaceChanged(let spaceID): handleCurrentSpaceChanged(spaceID: spaceID)
+    case .windowAdded(let windowID, let spaceID): handleWindowAdded(windowID: windowID, spaceID: spaceID)
+    case .windowRemoved(let windowID, let spaceID): handleWindowRemoved(windowID: windowID, spaceID: spaceID)
     }
   }
 
-  private func monitorAppTerminations() async {
-    for await notification in NSWorkspace.shared.notificationCenter.notifications(
-      named: NSWorkspace.didTerminateApplicationNotification
-    ) {
-      guard
-        let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-        trackedApps[app.processIdentifier] != nil
-      else {
+  private func handleAppTerminated(processIdentifier: pid_t) {
+    guard trackedApps[processIdentifier] != nil else {
+      return
+    }
+
+    self.trackedApps.removeValue(forKey: processIdentifier)
+
+    for (trackedSpaceID, trackedWindows) in spaceTrackedWindows {
+      let remainingTrackedWindows = trackedWindows.filter { $0.processIdentifier != processIdentifier }
+
+      guard remainingTrackedWindows.count != trackedWindows.count else {
         continue
       }
 
-      self.trackedApps.removeValue(forKey: app.processIdentifier)
-
-      for (trackedSpaceID, trackedWindows) in spaceTrackedWindows {
-        let remainingTrackedWindows = trackedWindows.filter { $0.processIdentifier != app.processIdentifier }
-
-        guard remainingTrackedWindows.count != trackedWindows.count else {
-          continue
-        }
-
-        self.spaceTrackedWindows[trackedSpaceID] = remainingTrackedWindows
-      }
+      self.spaceTrackedWindows[trackedSpaceID] = remainingTrackedWindows
     }
   }
 
