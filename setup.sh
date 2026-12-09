@@ -260,6 +260,45 @@ function disable_builtin_display_auto_brightness() {
   fi
 }
 
+function add_spotlight_exclusions() {
+  local plist="/System/Volumes/Data/.Spotlight-V100/VolumeConfiguration.plist"
+
+  if ! sudo plutil -lint -s "${plist}" 2>/dev/null; then
+    log --warning "Spotlight volume configuration not found or not readable, skipping adding Spotlight exclusions"
+    return
+  fi
+
+  local exclusions_json
+  exclusions_json="$(sudo plutil -extract Exclusions json -o - "${plist}" 2>/dev/null)" || exclusions_json="[]"
+
+  local exclusion
+  local -i changed=0
+
+  for exclusion in "$@"; do
+    mkdir -p "${exclusion}" # Create the directory if needed, since System Settings only allows existing directories to be excluded
+
+    if jq -e --arg path "${exclusion}" 'index($path)' <<<"${exclusions_json}" >/dev/null; then
+      log --info "Spotlight exclusion already exists: ${exclusion}"
+      continue
+    fi
+
+    log --info "Adding Spotlight exclusion: ${exclusion}"
+    exclusions_json="$(jq -c --arg path "${exclusion}" '. + [$path]' <<<"${exclusions_json}")"
+    changed=1
+  done
+
+  if ((! changed)); then
+    return
+  fi
+
+  if ! sudo plutil -replace Exclusions -json "${exclusions_json}" "${plist}"; then
+    log --error "Failed to write Spotlight exclusions"
+    return 1
+  fi
+
+  sudo killall mds 2>/dev/null || true
+}
+
 function set_system_hotkey() {
   local key="$1"
   local enabled="$2"
@@ -432,6 +471,20 @@ disable_true_tone
 disable_builtin_display_auto_brightness
 sudo killall corebrightnessd 2>/dev/null || true # Restart corebrightnessd to reload CoreBrightness preferences
 
+# Exclude caches, toolchains, and development projects from Spotlight indexing
+add_spotlight_exclusions \
+  "${HOME}/.cache" \
+  "${HOME}/.cargo" \
+  "${HOME}/.colima" \
+  "${HOME}/.lmstudio" \
+  "${HOME}/.local" \
+  "${HOME}/.npm" \
+  "${HOME}/.rustup" \
+  "${HOME}/.vscode" \
+  "${HOME}/Developer" \
+  "${HOME}/Library/Caches" \
+  "${HOME}/Library/Developer"
+
 defaults_write "${HOME}/Library/Group Containers/group.com.apple.notes/Library/Preferences/group.com.apple.notes.plist" kICSettingsNoteDateHeadersTypeKey -integer 1 # Disable group notes by date
 
 defaults_write com.apple.ActivityMonitor NSUserKeyEquivalents -dict-add "Filter Processes" "@f" # Map "Filter Processes" keyboard shortcut to ⌘F
@@ -439,6 +492,8 @@ defaults_write com.apple.ActivityMonitor NSUserKeyEquivalents -dict-add "Find…
 
 defaults_write com.apple.AppleMultitouchTrackpad TrackpadThreeFingerHorizSwipeGesture -int 0 # Disable three-finger swipe gesture for switching between full-screen applications
 defaults_write com.apple.AppleMultitouchTrackpad TrackpadThreeFingerVertSwipeGesture -int 0  # Disable three-finger swipe gesture for Mission Control and App Exposé
+
+defaults_write com.apple.assistant.support "Search Queries Data Sharing Status" -int 2 # Turn off "Help Apple Improve Search"
 
 defaults_write com.apple.bird com.apple.clouddocs.unshared.moveOut.suppress -bool true # Suppress warnings when moving files out of iCloud Drive
 
