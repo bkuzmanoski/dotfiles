@@ -657,6 +657,9 @@ final class FocusManager {
     return (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] != nil
   }
 
+  // Called off the main thread from `focusWindow(at:)`. `WindowInfo.list` waits on the main connection's pending window
+  // changes, which only avoids the ~500 ms main-thread stall described on `SkyLightFramework.Connection` because this
+  // process never updates a window.
   private nonisolated func suspendingWindowsOnScreen() -> [WindowInfo] {
     return (WindowInfo.list(options: [.optionOnScreenOnly, .excludeDesktopElements]) ?? []).filter {
       isSuspendingWindow($0)
@@ -675,6 +678,7 @@ final class FocusManager {
     return !isFocusableFloatingWindow(windowInfo)
   }
 
+  // Calls `WindowInfo.list` off the main thread; see `suspendingWindowsOnScreen()`.
   private nonisolated func isFocusableWindow(_ windowID: CGWindowID) -> Bool {
     if skyLightFramework.windowLevel(for: windowID) == kCGNormalWindowLevel {
       return true
