@@ -1,4 +1,4 @@
-// Shared: CommandLineOptions Comparable FixedPointFormatStyle Log PrivateFramework ProcessSignals
+// Shared: CommandLineOptions Comparable FixedPointFormatStyle Log PrivateFramework ProcessSignals RunningProcess String
 
 import AppKit
 import IOKit.storage
@@ -86,14 +86,6 @@ extension Double {
 }
 
 extension String {
-  init(nulTerminatedBytes bytes: UnsafeRawBufferPointer) {
-    self.init(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
-  }
-
-  init<Value>(nulTerminatedBytesOf value: Value) {
-    self = withUnsafeBytes(of: value) { String(nulTerminatedBytes: $0) }
-  }
-
   var sanitizedForTerminal: String {
     guard utf8.contains(where: { $0 < 0x20 || $0 == 0x7F || $0 == 0xC2 }) else {
       return self
@@ -584,12 +576,7 @@ struct SystemUsageSampler {
 @_silgen_name("responsibility_get_pid_responsible_for_pid")
 func responsibility_get_pid_responsible_for_pid(_ processIdentifier: pid_t) -> pid_t
 
-struct RunningProcess {
-  struct BSDInfo: Equatable {
-    let commandName: String
-    let parentProcessIdentifier: pid_t?
-  }
-
+extension RunningProcess {
   struct UsageSample {
     let startTime: UInt64
     let cpuTicks: UInt64
@@ -613,21 +600,6 @@ struct RunningProcess {
 
   private static let listThreadIdentifiersFlavor: Int32 = 28
 
-  let processIdentifier: pid_t
-
-  var executablePath: FilePath? {
-    withUnsafeTemporaryAllocation(of: CChar.self, capacity: 4 * Int(MAXPATHLEN)) { buffer in
-      guard
-        let baseAddress = buffer.baseAddress,
-        proc_pidpath(processIdentifier, baseAddress, UInt32(buffer.count)) > 0
-      else {
-        return nil
-      }
-
-      return FilePath(platformString: baseAddress)
-    }
-  }
-
   var displayName: String? {
     guard
       let localizedName = NSRunningApplication(processIdentifier: processIdentifier)?.localizedName,
@@ -639,26 +611,6 @@ struct RunningProcess {
     return localizedName
   }
 
-  var bsdInfo: BSDInfo? {
-    var shortInfo = proc_bsdshortinfo()
-
-    let size = Int32(MemoryLayout<proc_bsdshortinfo>.size)
-
-    guard proc_pidinfo(processIdentifier, PROC_PIDT_SHORTBSDINFO, 0, &shortInfo, size) == size else {
-      return nil
-    }
-
-    let commandName = String(nulTerminatedBytesOf: shortInfo.pbsi_comm)
-    let parentProcessIdentifier = pid_t(shortInfo.pbsi_ppid)
-
-    return BSDInfo(
-      commandName: commandName,
-      parentProcessIdentifier: parentProcessIdentifier == processIdentifier ? nil : parentProcessIdentifier
-    )
-  }
-
-  var parentProcess: RunningProcess? { bsdInfo?.parentProcessIdentifier.map(RunningProcess.init(processIdentifier:)) }
-
   var responsibleProcess: RunningProcess? {
     let responsibleProcessIdentifier = responsibility_get_pid_responsible_for_pid(processIdentifier)
 
@@ -667,18 +619,6 @@ struct RunningProcess {
     }
 
     return RunningProcess(processIdentifier: responsibleProcessIdentifier)
-  }
-
-  static func listAllProcessIdentifiers(into buffer: inout [pid_t]) -> Int {
-    while true {
-      let count = Int(buffer.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, Int32($0.count)) })
-
-      guard count >= buffer.count else {
-        return max(count, 0)
-      }
-
-      buffer = [pid_t](repeating: 0, count: buffer.count * 2)
-    }
   }
 
   func usageSample() throws(Errno) -> UsageSample {
@@ -1130,7 +1070,7 @@ final class ProcessUsageSampler {
     var networkByteCounts = await networkFlowMonitor.byteCountsSinceLastSample()
 
     let sampleInterval = sampleClock.nextInterval()
-    let processIdentifierCount = RunningProcess.listAllProcessIdentifiers(into: &processIdentifierBuffer)
+    let processIdentifierCount = RunningProcess.readAllProcessIdentifiers(into: &processIdentifierBuffer)
 
     var processOwnerAccumulators: [ProcessOwner.ID: ProcessOwnerAccumulator] = [:]
     processOwnerAccumulators.reserveCapacity(previousProcessOwnerCount)

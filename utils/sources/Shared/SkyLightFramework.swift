@@ -127,17 +127,26 @@ struct SkyLightFramework: Sendable {
     }
   }
 
-  typealias NotifyProc =
-    @convention(c) (
-      _ eventType: UInt32,
-      _ data: UnsafeMutableRawPointer?,
-      _ dataLength: UInt32,
-      _ context: UnsafeMutableRawPointer?
-    ) -> Void
+  fileprivate typealias ConnectionID = UInt32
+  fileprivate typealias SLSReleaseConnection = @Sendable @convention(c) (_ connectionID: ConnectionID) -> CGError
 
-  // A separate window server connection for off-main-thread calls, released on deinit. Some calls, such as window
-  // listing and capture, hold the connection lock while waiting for pending window changes to be applied. If they use
-  // the main connection, they can block the main thread from committing its next change for approximately 500 ms.
+  // A separate window server connection for off-main-thread calls, released on deinit. Some SkyLight calls hold their
+  // connection's lock while waiting for pending window changes to be applied; called off the main thread on the main
+  // connection, they can stall the main thread's next commit for ~500 ms. Only off-main-thread calls that synchronize
+  // the connection they're given benefit from a separate `Connection`.
+  //
+  // Synchronization behavior traced through SkyLight's internal call graphs on macOS 27:
+  // - Never synchronizes (safe on the main connection from any thread): `SLSFindWindowByGeometry`,
+  //   `SLSConnectionGetPID`, `SLSGetWindowLevel`, `SLSCopyAssociatedWindows`, `SLSCopyManagedDisplaySpaces`,
+  //   `SLSCopyManagedDisplayForWindow`, `SLSCopySpacesForWindows`, `SLSGetWindowCount`, `SLSGetWindowListWithTags`,
+  //   `_SLPSGetFrontProcess`, `_SLPSSetFrontProcessWithOptions`, `SLPSPostEventRecordTo`, `SLSRegisterNotifyProc`,
+  //   `SLSRemoveNotifyProc`.
+  // - Synchronizes the given connection: `SLSWindowQueryWindows` (`windowTags(for:using:)`) and
+  //   `SLSHWCaptureWindowListInRect` (`captureScreen(in:excludingWindows:using:)`), which also synchronizes the main
+  //   connection if passed an empty window list.
+  // - Always synchronizes the main connection: `SLSGetOnScreenWindowCount`, `SLSGetOnScreenWindowList`,
+  //   `SLSCopyWindowsWithOptionsAndTags`, and `CGWindowListCopyWindowInfo` (a re-export of `SLWindowListCopyWindowInfo`,
+  //   used by `WindowInfo.list`).
   final class Connection: Sendable {
     fileprivate let id: ConnectionID
 
@@ -153,14 +162,20 @@ struct SkyLightFramework: Sendable {
     }
   }
 
-  fileprivate typealias ConnectionID = UInt32
+  typealias NotifyProc =
+    @convention(c) (
+      _ eventType: UInt32,
+      _ data: UnsafeMutableRawPointer?,
+      _ dataLength: UInt32,
+      _ context: UnsafeMutableRawPointer?
+    ) -> Void
+
   private typealias SLSMainConnectionID = @Sendable @convention(c) () -> ConnectionID
   private typealias SLSNewConnection =
     @Sendable @convention(c) (
       _ reserved: CInt,
       _ outConnectionID: UnsafeMutablePointer<ConnectionID>
     ) -> CGError
-  fileprivate typealias SLSReleaseConnection = @Sendable @convention(c) (_ connectionID: ConnectionID) -> CGError
   private typealias SLSConnectionGetPID =
     @Sendable @convention(c) (
       _ connectionID: ConnectionID,
@@ -204,6 +219,11 @@ struct SkyLightFramework: Sendable {
       _ connectionID: ConnectionID,
       _ displayIdentifier: CFString?
     ) -> Unmanaged<CFArray>?
+  private typealias SLSCopyManagedDisplayForWindow =
+    @Sendable @convention(c) (
+      _ connectionID: ConnectionID,
+      _ windowID: CGWindowID
+    ) -> Unmanaged<CFString>?
   private typealias SLSCopySpacesForWindows =
     @Sendable @convention(c) (
       _ connectionID: ConnectionID,
@@ -282,6 +302,7 @@ struct SkyLightFramework: Sendable {
   private let slsWindowIteratorGetWindowID: SLSWindowIteratorGetWindowID
   private let slsWindowIteratorGetTags: SLSWindowIteratorGetTags
   private let slsCopyManagedDisplaySpaces: SLSCopyManagedDisplaySpaces
+  private let slsCopyManagedDisplayForWindow: SLSCopyManagedDisplayForWindow
   private let slsCopySpacesForWindows: SLSCopySpacesForWindows
   private let slsGetWindowCount: SLSGetWindowCount
   private let slsGetWindowListWithTags: SLSGetWindowListWithTags
@@ -314,6 +335,7 @@ struct SkyLightFramework: Sendable {
     self.slsWindowIteratorGetWindowID = try framework.symbol(named: "SLSWindowIteratorGetWindowID")
     self.slsWindowIteratorGetTags = try framework.symbol(named: "SLSWindowIteratorGetTags")
     self.slsCopyManagedDisplaySpaces = try framework.symbol(named: "SLSCopyManagedDisplaySpaces")
+    self.slsCopyManagedDisplayForWindow = try framework.symbol(named: "SLSCopyManagedDisplayForWindow")
     self.slsCopySpacesForWindows = try framework.symbol(named: "SLSCopySpacesForWindows")
     self.slsGetWindowCount = try framework.symbol(named: "SLSGetWindowCount")
     self.slsGetWindowListWithTags = try framework.symbol(named: "SLSGetWindowListWithTags")
@@ -375,13 +397,11 @@ struct SkyLightFramework: Sendable {
     return windowIDs.filter { $0 != windowID }
   }
 
-  // Synchronizes the main connection, so calling it off the main thread while the main thread updates a window stalls
-  // the main thread for ~500 ms; see `Connection`.
-  func windowTags(for windowIDs: [CGWindowID]) -> [CGWindowID: SLSWindowTags] {
+  func windowTags(for windowIDs: [CGWindowID], using connection: Connection? = nil) -> [CGWindowID: SLSWindowTags] {
     guard
       !windowIDs.isEmpty,
       let query = slsWindowQueryWindows(
-        mainConnectionID,
+        connection?.id ?? mainConnectionID,
         windowIDs as CFArray,
         CInt(windowIDs.count)
       )?.takeRetainedValue(),
@@ -436,6 +456,10 @@ struct SkyLightFramework: Sendable {
     return displaySpaces(forDisplay: displayIdentifier).first { $0.displayIdentifier == displayIdentifier }
   }
 
+  func displayIdentifier(forWindow windowID: CGWindowID) -> DisplayIdentifier? {
+    return slsCopyManagedDisplayForWindow(mainConnectionID, windowID)?.takeRetainedValue() as DisplayIdentifier?
+  }
+
   func spaceIDs(forWindow windowID: CGWindowID, mask: SLSSpaceMask) -> [SpaceID]? {
     return slsCopySpacesForWindows(
       mainConnectionID,
@@ -464,9 +488,8 @@ struct SkyLightFramework: Sendable {
     var setTags: UInt64 = 0
     var clearTags: UInt64 = 0
 
-    // Matches `SLSGetOnScreenWindowList` (on-screen only, no tag filter), but synchronizes `connection` rather than
-    // the main connection (unlike `SLSGetOnScreenWindowList` and `CGWindowListCopyWindowInfo`, which would trigger the
-    // stall described on `Connection`).
+    // Matches `SLSGetOnScreenWindowList` (on-screen only, no tag filter) without synchronizing the main connection
+    // (unlike `SLSGetOnScreenWindowList` and `CGWindowListCopyWindowInfo`; see `Connection`).
     guard
       slsGetWindowListWithTags(
         connection.id,
@@ -490,6 +513,8 @@ struct SkyLightFramework: Sendable {
       windowIDs.removeAll(where: excludedWindowIDs.contains)
     }
 
+    // Avoid passing an empty list: `SLSHWCaptureWindowListInRect` falls back to listing the space's windows, which
+    // synchronizes the main connection.
     guard !windowIDs.isEmpty else {
       return nil
     }

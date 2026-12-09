@@ -22,7 +22,7 @@ extension NSStatusItem {
     }
   }
 
-  static func preferredPositionKey(for autosaveName: AutosaveName) -> String {
+  private static func preferredPositionKey(for autosaveName: AutosaveName) -> String {
     return "NSStatusItem Preferred Position \(autosaveName)"
   }
 }

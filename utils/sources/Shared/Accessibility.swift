@@ -35,8 +35,8 @@ extension AXUIElement {
     }
   }
 
-  static func setGlobalMessagingTimeout(seconds timeoutInSeconds: Float) {
-    AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), timeoutInSeconds)
+  static func setGlobalMessagingTimeout(seconds timeout: Float) {
+    AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), timeout)
   }
 
   static func focusedApplicationBundleIdentifier() throws -> String? {
@@ -52,9 +52,7 @@ extension AXUIElement {
       throw Error.typeMismatch
     }
 
-    var processIdentifier: pid_t = -1
-
-    try AXUIElementGetPid(rawValue as! AXUIElement, &processIdentifier).throwIfFailed()
+    let processIdentifier = try (rawValue as! AXUIElement).processIdentifier()
 
     guard processIdentifier > 0 else {
       return nil
@@ -63,8 +61,50 @@ extension AXUIElement {
     return NSRunningApplication(processIdentifier: processIdentifier)?.bundleIdentifier
   }
 
-  static func element(for pid: pid_t) -> AXUIElement {
-    return AXUIElementCreateApplication(pid)
+  static func element(for processIdentifier: pid_t) -> AXUIElement {
+    return AXUIElementCreateApplication(processIdentifier)
+  }
+
+  static func frame(from attributeValues: [NSAccessibility.Attribute: Any]) -> CGRect? {
+    guard
+      let position = attributeValues[.position],
+      let size = attributeValues[.size],
+      CFGetTypeID(position as CFTypeRef) == AXValueGetTypeID(),
+      CFGetTypeID(size as CFTypeRef) == AXValueGetTypeID()
+    else {
+      return nil
+    }
+
+    var origin = CGPoint.zero
+    var extent = CGSize.zero
+
+    guard
+      AXValueGetValue(position as! AXValue, .cgPoint, &origin),
+      AXValueGetValue(size as! AXValue, .cgSize, &extent)
+    else {
+      return nil
+    }
+
+    return CGRect(origin: origin, size: extent)
+  }
+
+  func frame() throws -> CGRect {
+    guard
+      let attributeValues = try values(for: [.position, .size], options: .stopOnError),
+      let frame = Self.frame(from: attributeValues)
+    else {
+      throw Error.typeMismatch
+    }
+
+    return frame
+  }
+
+  func processIdentifier() throws -> pid_t {
+    var processIdentifier: pid_t = -1
+
+    try AXUIElementGetPid(self, &processIdentifier).throwIfFailed()
+
+    return processIdentifier
   }
 
   func windowID() throws -> CGWindowID {
@@ -113,13 +153,16 @@ extension AXUIElement {
     return value
   }
 
-  func values(for attributes: [NSAccessibility.Attribute]) throws -> [NSAccessibility.Attribute: Any]? {
+  func values(
+    for attributes: [NSAccessibility.Attribute],
+    options: AXCopyMultipleAttributeOptions = []
+  ) throws -> [NSAccessibility.Attribute: Any]? {
     var rawValues: CFArray?
 
     try AXUIElementCopyMultipleAttributeValues(
       self,
       attributes.map { $0.rawValue as CFString } as CFArray,
-      AXCopyMultipleAttributeOptions(rawValue: 0),
+      options,
       &rawValues
     ).throwIfFailed()
 
@@ -156,6 +199,20 @@ extension AXError: @retroactive _BridgedNSError, @retroactive Error, @retroactiv
     }
 
     return "AXError: \(message) (\(self.rawValue))"
+  }
+
+  init?(attributeValue: Any?) {
+    guard let attributeValue, CFGetTypeID(attributeValue as CFTypeRef) == AXValueGetTypeID() else {
+      return nil
+    }
+
+    var error: AXError = .success
+
+    guard AXValueGetValue(attributeValue as! AXValue, .axError, &error) else {
+      return nil
+    }
+
+    self = error
   }
 
   func throwIfFailed() throws {
