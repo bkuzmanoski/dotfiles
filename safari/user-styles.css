@@ -87,7 +87,8 @@ ytd-guide-section-renderer:has(
 .ytListItemViewModelHost:has(
   a:is([href="/feed/downloads"], [href="/feed/you"])
 ),
-.ytListItemViewModelHost:not(yt-dialog-view-model *):has(a[href*="/channel"]) {
+.ytListItemViewModelHost:not(yt-dialog-view-model *):has(a[href*="/channel"]),
+#teaser-carousel {
   display: none !important;
 }
 
