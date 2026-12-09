@@ -2196,25 +2196,27 @@ struct TableViewport {
     reconcile(with: rows, rowCapacity: rowCapacity)
 
     let pageLength = max(rowCapacity, 1)
-    let (rowOffset, scrollsViewport): (Int, Bool) =
-      switch destination {
-      case .firstRow: (-rows.count, true)
-      case .lastRow: (rows.count, true)
-      case .previousRow: (-1, false)
-      case .nextRow: (1, false)
-      case .previousPage: (-pageLength, true)
-      case .nextPage: (pageLength, true)
-      }
 
-    if scrollsViewport {
-      self.scrollOffset = (scrollOffset + rowOffset).clamped(
+    let navigation: (rowOffset: Int, scrollsViewport: Bool)
+
+    switch destination {
+    case .firstRow: navigation = (-rows.count, true)
+    case .lastRow: navigation = (rows.count, true)
+    case .previousRow: navigation = (-1, false)
+    case .nextRow: navigation = (1, false)
+    case .previousPage: navigation = (-pageLength, true)
+    case .nextPage: navigation = (pageLength, true)
+    }
+
+    if navigation.scrollsViewport {
+      self.scrollOffset = (scrollOffset + navigation.rowOffset).clamped(
         to: 0...Self.maximumScrollOffset(rowCount: rows.count, rowCapacity: rowCapacity)
       )
     }
 
     if selectedRowID != nil {
-      selectRow(at: rowIndex + rowOffset, in: rows)
-    } else if !scrollsViewport {
+      selectRow(at: rowIndex + navigation.rowOffset, in: rows)
+    } else if !navigation.scrollsViewport {
       selectRow(at: scrollOffset, in: rows)
     }
 
