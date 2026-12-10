@@ -5,8 +5,8 @@
 import Foundation
 
 enum Configuration {
-  static let sampleRate = 44_100.0
-  static let renderDuration = 0.32
+  static let sampleRate = 48_000.0
+  static let renderDuration = 0.15
   static let stopPadding = 0.05
   static let randomSeed: UInt64 = 0xC0E1_0000
   static let leftPitch = 0.95
@@ -332,7 +332,7 @@ enum WAVFile {
   private static let channelCount: UInt16 = 2
   private static let bitsPerSample: UInt16 = 16
   private static let blockAlignment = channelCount * bitsPerSample / 8
-  private static let silenceThreshold = pow(10, -90.0 / 20)
+  private static let silenceThreshold = pow(10, -55.0 / 20)
   private static let fadeOutDuration = 0.005
 
   static func write(_ signal: StereoSignal, to url: URL) throws -> (duration: Double, peakDecibels: Double) {

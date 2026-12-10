@@ -1,4 +1,4 @@
-// Shared: Accessibility Agent AudioDevice CGEvent EventTap Log
+// Shared: Accessibility Agent AudioDevice CGEvent EventTap Log OSStatus
 
 import AppKit
 import AudioToolbox
@@ -33,30 +33,40 @@ enum SoundEffect: CaseIterable, CustomStringConvertible {
   }
 }
 
-final class SoundEffectManager {
+final class SoundEffectManager: Sendable {
   enum Error: Swift.Error, LocalizedError {
     case soundFileDirectoryNotFound(path: String)
     case invalidSoundFileDirectoryPath(String)
     case soundFileNotFound(soundEffect: SoundEffect, path: String)
+    case failedToCreateSystemSound(soundEffect: SoundEffect, status: OSStatus)
 
     var errorDescription: String? {
       switch self {
-      case .soundFileDirectoryNotFound(let path): "Sound file directory not found at path: \(path)"
-      case .invalidSoundFileDirectoryPath(let path): "Invalid sound file directory path (not a directory): \(path)"
-      case .soundFileNotFound(let soundEffect, let path): "Sound file for '\(soundEffect)' not found at path: \(path)"
+      case .soundFileDirectoryNotFound(let path):
+        "Sound file directory not found at path: \(path)"
+
+      case .invalidSoundFileDirectoryPath(let path):
+        "Invalid sound file directory path (not a directory): \(path)"
+
+      case .soundFileNotFound(let soundEffect, let path):
+        "Sound file for '\(soundEffect)' not found at path: \(path)"
+
+      case .failedToCreateSystemSound(let soundEffect, let status):
+        "Failed to create system sound for '\(soundEffect)': \(status.statusDescription)"
       }
     }
   }
 
   private let systemSoundIDs: [SoundEffect: SystemSoundID]
+  private let playbackQueue = DispatchQueue(label: "\(Configuration.subsystem).playback", qos: .userInteractive)
 
-  init(soundFileDirectoryURL: URL) throws {
+  init(soundFileDirectoryURL: URL) throws(Error) {
     guard FileManager.default.fileExists(atPath: soundFileDirectoryURL.path(percentEncoded: false)) else {
-      throw Error.soundFileDirectoryNotFound(path: soundFileDirectoryURL.path(percentEncoded: false))
+      throw .soundFileDirectoryNotFound(path: soundFileDirectoryURL.path(percentEncoded: false))
     }
 
     guard soundFileDirectoryURL.hasDirectoryPath else {
-      throw Error.invalidSoundFileDirectoryPath(soundFileDirectoryURL.path(percentEncoded: false))
+      throw .invalidSoundFileDirectoryPath(soundFileDirectoryURL.path(percentEncoded: false))
     }
 
     var systemSoundIDs: [SoundEffect: SystemSoundID] = [:]
@@ -74,7 +84,11 @@ final class SoundEffectManager {
   }
 
   deinit {
-    Self.dispose(systemSoundIDs: systemSoundIDs)
+    let systemSoundIDs = self.systemSoundIDs
+
+    playbackQueue.sync {
+      Self.dispose(systemSoundIDs: systemSoundIDs)
+    }
   }
 
   func play(soundEffect: SoundEffect) {
@@ -82,26 +96,36 @@ final class SoundEffectManager {
       return
     }
 
-    AudioServicesPlaySystemSound(soundID)
+    playbackQueue.async {
+      AudioServicesPlaySystemSoundWithCompletion(soundID, nil)
+    }
   }
 
-  private static func load(soundEffect: SoundEffect, from soundFileDirectoryURL: URL) throws -> SystemSoundID {
+  private static func load(soundEffect: SoundEffect, from soundFileDirectoryURL: URL) throws(Error) -> SystemSoundID {
     let soundURL = soundFileDirectoryURL.appending(path: soundEffect.fileName)
 
     guard FileManager.default.fileExists(atPath: soundURL.path(percentEncoded: false)) else {
-      throw Error.soundFileNotFound(soundEffect: soundEffect, path: soundURL.path(percentEncoded: false))
+      throw .soundFileNotFound(soundEffect: soundEffect, path: soundURL.path(percentEncoded: false))
     }
 
     var soundID: SystemSoundID = 0
 
-    AudioServicesCreateSystemSoundID(soundURL as CFURL, &soundID)
+    let status = AudioServicesCreateSystemSoundID(soundURL as CFURL, &soundID)
+
+    guard status == kAudioServicesNoError else {
+      throw .failedToCreateSystemSound(soundEffect: soundEffect, status: status)
+    }
 
     return soundID
   }
 
   private static func dispose(systemSoundIDs: [SoundEffect: SystemSoundID]) {
     for soundID in systemSoundIDs.values {
-      AudioServicesDisposeSystemSoundID(soundID)
+      let status = AudioServicesDisposeSystemSoundID(soundID)
+
+      if status != kAudioServicesNoError {
+        Log.error("Failed to dispose system sound '\(soundID)': \(status.statusDescription)")
+      }
     }
   }
 }
@@ -204,8 +228,12 @@ final class AppDelegate: NSObject, AgentDelegate {
       )
 
       self.clickMonitor = clickMonitor
-      self.systemOutputDeviceObservationTask = Task {
+      self.systemOutputDeviceObservationTask = Task { [weak self] in
         for await defaultSystemOutputDevice in defaultSystemOutputDeviceUpdates {
+          guard let clickMonitor = self?.clickMonitor else {
+            break
+          }
+
           do {
             clickMonitor.setSuspended(try defaultSystemOutputDevice?.transportType.isBluetooth ?? true)
           } catch {

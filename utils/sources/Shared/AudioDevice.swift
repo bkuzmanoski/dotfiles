@@ -3,7 +3,7 @@
 import CoreAudio
 import Foundation
 
-struct AudioDevice {
+struct AudioDevice: Equatable, Sendable {
   enum DefaultDeviceKind: CustomStringConvertible {
     case input
     case output
