@@ -12,6 +12,14 @@ extension NSScreen {
   }
 
   static func cocoaPoint(fromQuartz point: CGPoint) -> CGPoint {
+    return flipY(point)
+  }
+
+  static func quartzPoint(fromCocoa point: CGPoint) -> CGPoint {
+    return flipY(point)
+  }
+
+  private static func flipY(_ point: CGPoint) -> CGPoint {
     return CGPoint(x: point.x, y: (screens.first?.frame.height ?? 0) - point.y)
   }
 }

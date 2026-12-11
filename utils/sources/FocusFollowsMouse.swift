@@ -1,4 +1,5 @@
-// Shared: Accessibility Agent CGError EventTap Log NSRunningApplication ScreenCapturePermission SkyLightFramework WindowInfo WindowManagerOverlay
+// Shared: Accessibility Agent CGError Duration EventTap Log NSRunningApplication ScreenCapturePermission
+// Shared: SkyLightFramework WindowInfo WindowManagerOverlay
 
 import AppKit
 
@@ -9,9 +10,9 @@ enum Configuration {
     WindowIdentity(bundleIdentifier: "com.raycast.macos", title: "AI Chat"),
     WindowIdentity(bundleIdentifier: "com.raycast.macos", title: "Notes")
   ]
-  static let hoverDelay: DispatchTimeInterval = .milliseconds(100)
-  static let crossDisplayHoverDelay: DispatchTimeInterval = .milliseconds(60)
-  static let focusChangeGracePeriod: DispatchTimeInterval = .milliseconds(500)
+  static let hoverDelay: Duration = .milliseconds(100)
+  static let crossDisplayHoverDelay: Duration = .milliseconds(60)
+  static let focusChangeGracePeriod: Duration = .milliseconds(500)
   static let jitterThreshold = 3
 }
 
@@ -249,7 +250,7 @@ final class FocusManager {
   private struct FocusedTarget {
     let processIdentifier: pid_t
     let windowID: CGWindowID
-    let time: DispatchTime
+    let time: ContinuousClock.Instant
   }
 
   private(set) var isEnabled = true
@@ -261,9 +262,9 @@ final class FocusManager {
     CGWindowLevelForKey(.screenSaverWindow),
     CGWindowLevelForKey(.overlayWindow)
   ]
-  private let hoverDelay: DispatchTimeInterval
-  private let crossDisplayHoverDelay: DispatchTimeInterval
-  private let focusChangeGracePeriod: DispatchTimeInterval
+  private let hoverDelay: Duration
+  private let crossDisplayHoverDelay: Duration
+  private let focusChangeGracePeriod: Duration
   private let jitterThresholdSquared: CGFloat
   private let exemptBundleIdentifiers: Set<String>
   private let focusableFloatingWindows: Set<WindowIdentity>
@@ -277,22 +278,22 @@ final class FocusManager {
   private var displayBounds: [CGRect] = []
   private var cursorDisplayIndex: Int?
   private var lastMouseLocation: CGPoint = .zero
-  private var lastMouseMoveTime: DispatchTime = .now()
+  private var lastMouseMoveTime: ContinuousClock.Instant = .now
   private var isCommandKeyPressed = false
   private var hasPendingDisplayCrossing = false
-  private var pendingFocusDelay: DispatchTimeInterval?
-  private var lastExternalFocusChangeTime: DispatchTime?
+  private var pendingFocusDelay: Duration?
+  private var lastExternalFocusChangeTime: ContinuousClock.Instant?
   private var lastFocusedTarget: FocusedTarget?
   private var focusTask: Task<Void, Never>?
 
   private var isInFocusChangeGracePeriod: Bool {
-    lastExternalFocusChangeTime.map { DispatchTime.now() < $0 + focusChangeGracePeriod } ?? false
+    lastExternalFocusChangeTime.map { ContinuousClock.now < $0 + focusChangeGracePeriod } ?? false
   }
 
   init(
-    hoverDelay: DispatchTimeInterval,
-    crossDisplayHoverDelay: DispatchTimeInterval,
-    focusChangeGracePeriod: DispatchTimeInterval,
+    hoverDelay: Duration,
+    crossDisplayHoverDelay: Duration,
+    focusChangeGracePeriod: Duration,
     jitterThreshold: Int,
     exemptBundleIdentifiers: Set<String>,
     focusableFloatingWindows: Set<WindowIdentity>
@@ -479,7 +480,7 @@ final class FocusManager {
       }
 
       self.lastMouseLocation = event.location
-      self.lastMouseMoveTime = .now()
+      self.lastMouseMoveTime = .now
 
       let isDisplayCrossing = hasPendingDisplayCrossing
 
@@ -487,10 +488,10 @@ final class FocusManager {
 
       if isDisplayCrossing {
         self.pendingFocusDelay = crossDisplayHoverDelay
-        debounceTimer.schedule(deadline: lastMouseMoveTime + crossDisplayHoverDelay)
+        scheduleDebounceTimer(after: crossDisplayHoverDelay)
       } else if pendingFocusDelay == nil {
         self.pendingFocusDelay = hoverDelay
-        debounceTimer.schedule(deadline: lastMouseMoveTime + hoverDelay)
+        scheduleDebounceTimer(after: hoverDelay)
       }
 
     case .leftMouseDragged, .rightMouseDragged:
@@ -509,7 +510,7 @@ final class FocusManager {
   }
 
   private func handleFocusChange(_ focusChange: FocusChangeMonitor.FocusChange) {
-    let now = DispatchTime.now()
+    let now = ContinuousClock.now
 
     if let lastFocusedTarget, now < lastFocusedTarget.time + focusChangeGracePeriod {
       let isOwnFocusChange =
@@ -525,7 +526,7 @@ final class FocusManager {
   }
 
   private func recordFocusedTarget(processIdentifier: pid_t, windowID: CGWindowID) {
-    self.lastFocusedTarget = FocusedTarget(processIdentifier: processIdentifier, windowID: windowID, time: .now())
+    self.lastFocusedTarget = FocusedTarget(processIdentifier: processIdentifier, windowID: windowID, time: .now)
   }
 
   private func handleTimerEvent() {
@@ -538,10 +539,11 @@ final class FocusManager {
       return
     }
 
+    let now = ContinuousClock.now
     let focusDeadline = lastMouseMoveTime + pendingFocusDelay
 
-    guard DispatchTime.now() >= focusDeadline else {
-      debounceTimer.schedule(deadline: focusDeadline)
+    guard now >= focusDeadline else {
+      scheduleDebounceTimer(after: focusDeadline - now)
       return
     }
 
@@ -555,6 +557,10 @@ final class FocusManager {
     self.focusTask = Task { [weak self, lastMouseLocation] in
       await self?.focusWindow(at: lastMouseLocation)
     }
+  }
+
+  private func scheduleDebounceTimer(after delay: Duration) {
+    debounceTimer.schedule(deadline: .now() + delay.dispatchTimeInterval)
   }
 
   @concurrent

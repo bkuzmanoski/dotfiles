@@ -147,6 +147,9 @@ struct SkyLightFramework: Sendable {
   // - Always synchronizes the main connection: `SLSGetOnScreenWindowCount`, `SLSGetOnScreenWindowList`,
   //   `SLSCopyWindowsWithOptionsAndTags`, and `CGWindowListCopyWindowInfo` (a re-export of `SLWindowListCopyWindowInfo`,
   //   used by `WindowInfo.list`).
+  // - Main-thread-only window calls: `SLSGetWindowBounds` (`windowBounds(for:)`) and `SLSMoveWindow`
+  //   (`moveWindow(_:to:)`) operate on the main connection (and `SLSMoveWindow` requires the owning connection of an
+  //   AppKit window), so they are `@MainActor`-isolated to avoid off-main-thread contention on the main connection.
   final class Connection: Sendable {
     fileprivate let id: ConnectionID
 
@@ -197,6 +200,18 @@ struct SkyLightFramework: Sendable {
       _ connectionID: ConnectionID,
       _ windowID: CGWindowID,
       _ outLevel: UnsafeMutablePointer<CGWindowLevel>
+    ) -> CGError
+  private typealias SLSGetWindowBounds =
+    @Sendable @convention(c) (
+      _ connectionID: ConnectionID,
+      _ windowID: CGWindowID,
+      _ outBounds: UnsafeMutablePointer<CGRect>
+    ) -> CGError
+  private typealias SLSMoveWindow =
+    @Sendable @convention(c) (
+      _ connectionID: ConnectionID,
+      _ windowID: CGWindowID,
+      _ point: UnsafePointer<CGPoint>
     ) -> CGError
   private typealias SLSCopyAssociatedWindows =
     @Sendable @convention(c) (
@@ -295,6 +310,8 @@ struct SkyLightFramework: Sendable {
   private let slsConnectionGetPID: SLSConnectionGetPID
   private let slsFindWindowByGeometry: SLSFindWindowByGeometry
   private let slsGetWindowLevel: SLSGetWindowLevel
+  private let slsGetWindowBounds: SLSGetWindowBounds
+  private let slsMoveWindow: SLSMoveWindow
   private let slsCopyAssociatedWindows: SLSCopyAssociatedWindows
   private let slsWindowQueryWindows: SLSWindowQueryWindows
   private let slsWindowQueryResultCopyWindows: SLSWindowQueryResultCopyWindows
@@ -328,6 +345,8 @@ struct SkyLightFramework: Sendable {
     self.slsConnectionGetPID = try framework.symbol(named: "SLSConnectionGetPID")
     self.slsFindWindowByGeometry = try framework.symbol(named: "SLSFindWindowByGeometry")
     self.slsGetWindowLevel = try framework.symbol(named: "SLSGetWindowLevel")
+    self.slsGetWindowBounds = try framework.symbol(named: "SLSGetWindowBounds")
+    self.slsMoveWindow = try framework.symbol(named: "SLSMoveWindow")
     self.slsCopyAssociatedWindows = try framework.symbol(named: "SLSCopyAssociatedWindows")
     self.slsWindowQueryWindows = try framework.symbol(named: "SLSWindowQueryWindows")
     self.slsWindowQueryResultCopyWindows = try framework.symbol(named: "SLSWindowQueryResultCopyWindows")
@@ -385,6 +404,21 @@ struct SkyLightFramework: Sendable {
   func windowLevel(for windowID: CGWindowID) -> CGWindowLevel? {
     var level: CGWindowLevel = 0
     return slsGetWindowLevel(mainConnectionID, windowID, &level) == .success ? level : nil
+  }
+
+  @MainActor
+  func windowBounds(for windowID: CGWindowID) -> CGRect? {
+    var bounds = CGRect.zero
+    return slsGetWindowBounds(mainConnectionID, windowID, &bounds) == .success ? bounds : nil
+  }
+
+  // Moves a window owned by the main connection to `point` (global display coordinates, top-left origin) directly in
+  // the window server, bypassing AppKit frame/transaction overhead.
+  @MainActor
+  @discardableResult
+  func moveWindow(_ windowID: CGWindowID, to point: CGPoint) -> CGError {
+    var point = point
+    return slsMoveWindow(mainConnectionID, windowID, &point)
   }
 
   func associatedWindows(for windowID: CGWindowID) -> [CGWindowID] {
