@@ -471,19 +471,26 @@ disable_true_tone
 disable_builtin_display_auto_brightness
 sudo killall corebrightnessd 2>/dev/null || true # Restart corebrightnessd to reload CoreBrightness preferences
 
-# Exclude caches, toolchains, and development projects from Spotlight indexing
+# Exclude caches, toolchains, development projects, etc. from Spotlight indexing
 add_spotlight_exclusions \
   "${HOME}/.cache" \
   "${HOME}/.cargo" \
+  "${HOME}/.claude" \
   "${HOME}/.colima" \
+  "${HOME}/.gemini" \
   "${HOME}/.lmstudio" \
   "${HOME}/.local" \
   "${HOME}/.npm" \
   "${HOME}/.rustup" \
   "${HOME}/.vscode" \
   "${HOME}/Developer" \
+  "${HOME}/Library/Application Support/antigravity" \
+  "${HOME}/Library/Application Support/Claude" \
+  "${HOME}/Library/Application Support/Code" \
+  "${HOME}/Library/Application Support/Google" \
   "${HOME}/Library/Caches" \
-  "${HOME}/Library/Developer"
+  "${HOME}/Library/Developer" \
+  "${HOME}/Library/Pictures"
 
 defaults_write "${HOME}/Library/Group Containers/group.com.apple.notes/Library/Preferences/group.com.apple.notes.plist" kICSettingsNoteDateHeadersTypeKey -integer 1 # Disable group notes by date
 
