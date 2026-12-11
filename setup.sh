@@ -525,6 +525,8 @@ defaults_write com.apple.finder FXPreferredViewStyle -string "Nlsv"             
 defaults_write com.apple.finder NewWindowTarget -string "PfHm"                                               # Open new windows in Home folder
 defaults_write com.apple.finder "NSToolbar Configuration Browser" -dict-add "TB Item Identifiers" "<array/>" # Clear default toolbar items
 defaults_write com.apple.finder NSUserKeyEquivalents -dict-add "Close All" "@q"
+defaults_write com.apple.finder NSUserKeyEquivalents -dict-add "Desktop" "\U0000" # Remove keyboard shortcut for "Desktop" (conflicts with ⇧⌘D)
+defaults_write com.apple.finder NSUserKeyEquivalents -dict-add "Downloads" "\$@d" # Map "Downloads" keyboard shortcut to ⇧⌘D
 defaults_write com.apple.finder ShowHardDrivesOnDesktop -bool false
 defaults_write com.apple.finder ShowMountedServersOnDesktop -bool false
 defaults_write com.apple.finder ShowRecentTags -bool false
