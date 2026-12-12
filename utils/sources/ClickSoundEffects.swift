@@ -307,6 +307,7 @@ private struct RenderSampleBuffer: ~Copyable {
 
   borrowing func mix(
     fromFrame startFrame: Int,
+    destinationOffset: Int = 0,
     frameCount requestedFrameCount: Int,
     intoLeftChannel leftChannelDestination: inout MutableSpan<Float>,
     rightChannel rightChannelDestination: inout MutableSpan<Float>
@@ -316,8 +317,10 @@ private struct RenderSampleBuffer: ~Copyable {
     let rightChannelSource = rightChannelStorage.span
 
     for frameIndex in 0..<framesToMix {
-      leftChannelDestination[frameIndex] += leftChannelSource[startFrame + frameIndex]
-      rightChannelDestination[frameIndex] += rightChannelSource[startFrame + frameIndex]
+      let destinationIndex = destinationOffset + frameIndex
+
+      leftChannelDestination[destinationIndex] += leftChannelSource[startFrame + frameIndex]
+      rightChannelDestination[destinationIndex] += rightChannelSource[startFrame + frameIndex]
     }
 
     return framesToMix
@@ -355,12 +358,14 @@ private struct RenderSampleBank: ~Copyable {
   borrowing func mix(
     sampleIndex: Int,
     fromFrame startFrame: Int,
+    destinationOffset: Int = 0,
     frameCount requestedFrameCount: Int,
     intoLeftChannel leftChannelDestination: inout MutableSpan<Float>,
     rightChannel rightChannelDestination: inout MutableSpan<Float>
   ) -> Int {
     return storage.advanced(by: sampleIndex).pointee.mix(
       fromFrame: startFrame,
+      destinationOffset: destinationOffset,
       frameCount: requestedFrameCount,
       intoLeftChannel: &leftChannelDestination,
       rightChannel: &rightChannelDestination
@@ -368,21 +373,27 @@ private struct RenderSampleBank: ~Copyable {
   }
 }
 
-// Lock-free SPSC trigger ring buffer with independently allocated storage and nonmutating (`borrowing`)
-// producer/consumer operations so concurrent access obeys Swift exclusivity rules (SE-0282).
-private struct TriggerQueue: ~Copyable {
-  private static let defaultCapacity = 16
+private struct PlaybackTrigger: BitwiseCopyable {
+  let sampleIndex: UInt8
+  let eventTimestampNanoseconds: UInt64
+}
 
-  private let storage: UnsafeMutableBufferPointer<UInt8>
+// Lock-free SPSC playback trigger ring buffer with independently allocated storage and nonmutating (`borrowing`)
+// producer/consumer operations so concurrent access obeys Swift exclusivity rules (SE-0282).
+private struct PlaybackTriggerQueue: ~Copyable {
+  private let storage: UnsafeMutableBufferPointer<PlaybackTrigger>
   private let indexMask: UInt32
   private let writeIndex = Atomic<UInt32>(0)
   private let readIndex = Atomic<UInt32>(0)
 
-  init(capacity: Int = Self.defaultCapacity) {
-    precondition(capacity > 0 && (capacity & (capacity - 1)) == 0, "TriggerQueue capacity must be a power of two")
+  init(capacity: Int) {
+    precondition(
+      capacity > 0 && (capacity & (capacity - 1)) == 0,
+      "PlaybackTriggerQueue capacity must be a power of two"
+    )
 
-    let storage = UnsafeMutableBufferPointer<UInt8>.allocate(capacity: capacity)
-    storage.initialize(repeating: 0)
+    let storage = UnsafeMutableBufferPointer<PlaybackTrigger>.allocate(capacity: capacity)
+    storage.initialize(repeating: PlaybackTrigger(sampleIndex: 0, eventTimestampNanoseconds: 0))
 
     self.storage = storage
     self.indexMask = UInt32(capacity - 1)
@@ -392,7 +403,7 @@ private struct TriggerQueue: ~Copyable {
     storage.deallocate()
   }
 
-  borrowing func enqueue(_ trigger: UInt8) {
+  borrowing func enqueue(_ trigger: PlaybackTrigger) {
     let currentWriteIndex = writeIndex.load(ordering: .relaxed)
     let currentReadIndex = readIndex.load(ordering: .acquiring)
 
@@ -404,7 +415,7 @@ private struct TriggerQueue: ~Copyable {
     writeIndex.store(currentWriteIndex &+ 1, ordering: .releasing)
   }
 
-  borrowing func dequeuePending(_ body: (UInt8) -> Void) {
+  borrowing func dequeuePending(_ body: (PlaybackTrigger) -> Void) {
     // Bound dequeues per call to the queue capacity for deterministic real-time execution.
     for _ in 0..<storage.count {
       guard let pendingTrigger = dequeue() else {
@@ -416,8 +427,8 @@ private struct TriggerQueue: ~Copyable {
   }
 
   // Must only be called while the output unit is confirmed stopped.
-  borrowing func drainAll() -> [UInt8] {
-    var drainedTriggers: [UInt8] = []
+  borrowing func drainAll() -> [PlaybackTrigger] {
+    var drainedTriggers: [PlaybackTrigger] = []
 
     dequeuePending { pendingTrigger in
       drainedTriggers.append(pendingTrigger)
@@ -434,7 +445,7 @@ private struct TriggerQueue: ~Copyable {
     readIndex.store(0, ordering: .relaxed)
   }
 
-  private borrowing func dequeue() -> UInt8? {
+  private borrowing func dequeue() -> PlaybackTrigger? {
     let currentReadIndex = readIndex.load(ordering: .relaxed)
     let currentWriteIndex = writeIndex.load(ordering: .acquiring)
 
@@ -451,7 +462,7 @@ private struct TriggerQueue: ~Copyable {
 
 // Concurrently shared lock-free control state with exclusively nonmutating operations.
 private struct RenderControl: ~Copyable {
-  let triggerQueue = TriggerQueue()
+  let playbackTriggerQueue = PlaybackTriggerQueue(capacity: RenderThreadState.voiceCapacity)
 
   private let targetGain: Atomic<Float>
 
@@ -474,35 +485,93 @@ private struct RenderThreadState: ~Copyable {
   private struct PlaybackVoice {
     var sampleIndex = 0
     var frameIndex = 0
+    var delayFrames = 0
+    var eventTimestampNanoseconds: UInt64 = 0
     var sequenceNumber: UInt64 = 0
     var isActive = false
   }
 
+  private typealias VoiceBuffer = InlineArray<8, PlaybackVoice>
+
+  static let voiceCapacity = VoiceBuffer.count
+
   private static let gainSmoothingDuration = 0.005
+  private static let coldWakePreRollDuration = 0.020
+  private static let maximumPreservedTriggerSeparationDuration = 0.030
 
   var currentGain: Float
 
+  private let sampleRate: Double
   private let sampleBank: RenderSampleBank
   private let gainSmoothingStep: Float
-  private var voices = InlineArray<8, PlaybackVoice>(repeating: PlaybackVoice())
+  private let coldWakePreRollFrameCount: Int
+  private let maximumPreservedTriggerSeparationFrameCount: Int
+  private var voices = VoiceBuffer(repeating: PlaybackVoice())
   private var nextVoiceSequenceNumber: UInt64 = 0
+  private var streamFramePosition: UInt64 = 0
+  private var remainingPreRollFrames = 0
+  private var lastScheduledVoiceStartFrame: UInt64?
+  private var lastScheduledEventTimestampNanoseconds: UInt64?
 
   init(sources: [AudioSourceBuffer], sampleRate: Double, initialGain: Float) {
     self.currentGain = initialGain
+    self.sampleRate = sampleRate
     self.sampleBank = RenderSampleBank(sources: sources)
     self.gainSmoothingStep = Float(1 / max(1, sampleRate * Self.gainSmoothingDuration))
+    self.coldWakePreRollFrameCount = Int((sampleRate * Self.coldWakePreRollDuration).rounded())
+    self.maximumPreservedTriggerSeparationFrameCount = Int(
+      (sampleRate * Self.maximumPreservedTriggerSeparationDuration).rounded()
+    )
+  }
+
+  // Must only be called while the output unit is confirmed stopped.
+  mutating func prepareForStart(warmUpForColdHardware: Bool) {
+    self.streamFramePosition = 0
+    self.remainingPreRollFrames = warmUpForColdHardware ? coldWakePreRollFrameCount : 0
+    self.lastScheduledVoiceStartFrame = nil
+    self.lastScheduledEventTimestampNanoseconds = nil
+  }
+
+  // Must only be called while the output unit is confirmed stopped.
+  mutating func drainUnstartedVoices() -> [PlaybackTrigger] {
+    var unstartedVoices: [PlaybackVoice] = []
+
+    for slotIndex in voices.indices {
+      let voice = voices[slotIndex]
+
+      if voice.isActive, voice.frameIndex == 0 {
+        unstartedVoices.append(voice)
+      }
+    }
+
+    unstartedVoices.sort { $0.sequenceNumber < $1.sequenceNumber }
+
+    let triggers = unstartedVoices.map { voice in
+      PlaybackTrigger(
+        sampleIndex: UInt8(voice.sampleIndex),
+        eventTimestampNanoseconds: voice.eventTimestampNanoseconds
+      )
+    }
+
+    resetVoices()
+
+    return triggers
   }
 
   // Must only be called while the output unit is confirmed stopped.
   mutating func resetVoices() {
     self.nextVoiceSequenceNumber = 0
+    self.streamFramePosition = 0
+    self.remainingPreRollFrames = 0
+    self.lastScheduledVoiceStartFrame = nil
+    self.lastScheduledEventTimestampNanoseconds = nil
 
     for slotIndex in voices.indices {
       voices[slotIndex] = PlaybackVoice()
     }
   }
 
-  // Real-time audio thread entry point. Returns `true` if non-silent audio was rendered.
+  // Real-time audio thread entry point. Returns `true` if active audio (including cold-wake pre-roll) was rendered.
   mutating func render(
     control: borrowing RenderControl,
     leftChannelOutput: inout MutableSpan<Float>,
@@ -513,7 +582,11 @@ private struct RenderThreadState: ~Copyable {
     leftChannelOutput.update(repeating: 0)
     rightChannelOutput.update(repeating: 0)
 
+    let frameCount = min(leftChannelOutput.count, rightChannelOutput.count)
     let targetGain = control.loadTargetGain()
+
+    self.streamFramePosition &+= UInt64(frameCount)
+    self.remainingPreRollFrames = max(0, remainingPreRollFrames - frameCount)
 
     var hasActiveVoice = false
 
@@ -527,15 +600,25 @@ private struct RenderThreadState: ~Copyable {
       return false
     }
 
-    let frameCount = min(leftChannelOutput.count, rightChannelOutput.count)
-
     for slotIndex in voices.indices where voices[slotIndex].isActive {
+      let delayFrames = voices[slotIndex].delayFrames
+
+      if delayFrames >= frameCount {
+        voices[slotIndex].delayFrames = delayFrames - frameCount
+        continue
+      }
+
+      if delayFrames > 0 {
+        voices[slotIndex].delayFrames = 0
+      }
+
       let sampleIndex = voices[slotIndex].sampleIndex
       let startFrame = voices[slotIndex].frameIndex
       let mixedFrameCount = sampleBank.mix(
         sampleIndex: sampleIndex,
         fromFrame: startFrame,
-        frameCount: frameCount,
+        destinationOffset: delayFrames,
+        frameCount: frameCount - delayFrames,
         intoLeftChannel: &leftChannelOutput,
         rightChannel: &rightChannelOutput
       )
@@ -567,21 +650,43 @@ private struct RenderThreadState: ~Copyable {
   }
 
   private mutating func drainPendingTriggers(from control: borrowing RenderControl) {
-    control.triggerQueue.dequeuePending { trigger in
-      let sampleIndex = Int(trigger)
+    control.playbackTriggerQueue.dequeuePending { trigger in
+      let sampleIndex = Int(trigger.sampleIndex)
 
       guard sampleIndex < sampleBank.count else {
         return
       }
 
+      let earliestFrame = streamFramePosition &+ UInt64(remainingPreRollFrames)
+
+      var scheduledStartFrame = earliestFrame
+
+      if let lastStartFrame = lastScheduledVoiceStartFrame,
+        let lastTimestamp = lastScheduledEventTimestampNanoseconds
+      {
+        let elapsedNanoseconds =
+          trigger.eventTimestampNanoseconds > lastTimestamp
+          ? trigger.eventTimestampNanoseconds - lastTimestamp
+          : 0
+        let elapsedFrames = UInt64((Double(elapsedNanoseconds) / 1_000_000_000.0 * sampleRate).rounded())
+        let separationFrames = min(elapsedFrames, UInt64(maximumPreservedTriggerSeparationFrameCount))
+
+        scheduledStartFrame = max(earliestFrame, lastStartFrame &+ separationFrames)
+      }
+
+      let delayFrames = Int(scheduledStartFrame &- streamFramePosition)
       let slotIndex = allocateVoiceSlot()
       let sequenceNumber = nextVoiceSequenceNumber
 
       self.nextVoiceSequenceNumber &+= 1
+      self.lastScheduledVoiceStartFrame = scheduledStartFrame
+      self.lastScheduledEventTimestampNanoseconds = trigger.eventTimestampNanoseconds
 
       voices[slotIndex] = PlaybackVoice(
         sampleIndex: sampleIndex,
         frameIndex: 0,
+        delayFrames: delayFrames,
+        eventTimestampNanoseconds: trigger.eventTimestampNanoseconds,
         sequenceNumber: sequenceNumber,
         isActive: true
       )
@@ -819,39 +924,50 @@ private final class HALOutputUnit {
       return
     }
 
-    let context = renderContext.pointee
-    context.control.pointee.storeTargetGain(gain)
+    renderContext.pointee.control.pointee.storeTargetGain(gain)
 
     if lifecycleState == .stopped {
-      context.renderState.pointee.currentGain = gain
+      withStoppedRenderContext { context in
+        context.renderState.pointee.currentGain = gain
+      }
     }
   }
 
-  func enqueueTrigger(_ trigger: UInt8) {
+  func enqueueTrigger(_ trigger: PlaybackTrigger) {
     guard lifecycleState == .running else {
       return
     }
 
-    renderContext.pointee.control.pointee.triggerQueue.enqueue(trigger)
+    renderContext.pointee.control.pointee.playbackTriggerQueue.enqueue(trigger)
   }
 
-  func start(initialGain: Float, initialTriggers: [UInt8] = []) throws(Error) {
+  func start(
+    initialGain: Float,
+    initialTriggers: [PlaybackTrigger] = [],
+    warmUpForColdHardware: Bool = false
+  ) throws(Error) {
     guard lifecycleState == .stopped else {
       throw .notStopped
     }
 
     updateTargetGain(initialGain)
 
-    let context = renderContext.pointee
+    withStoppedRenderContext { context in
+      context.renderState.pointee.prepareForStart(warmUpForColdHardware: warmUpForColdHardware)
 
-    for trigger in initialTriggers {
-      context.control.pointee.triggerQueue.enqueue(trigger)
+      for trigger in initialTriggers {
+        context.control.pointee.playbackTriggerQueue.enqueue(trigger)
+      }
     }
 
     let status = AudioOutputUnitStart(audioUnit)
 
     guard status == noErr else {
-      context.control.pointee.triggerQueue.reset()
+      withStoppedRenderContext { context in
+        context.renderState.pointee.resetVoices()
+        context.control.pointee.playbackTriggerQueue.reset()
+      }
+
       throw .audioUnitError("AudioOutputUnitStart", status: status)
     }
 
@@ -859,7 +975,7 @@ private final class HALOutputUnit {
   }
 
   @discardableResult
-  func stop(preservingPendingTriggers: Bool = false) -> (stopped: Bool, pendingTriggers: [UInt8]) {
+  func stop(preservingPendingTriggers: Bool = false) -> (stopped: Bool, pendingTriggers: [PlaybackTrigger]) {
     switch lifecycleState {
     case .stopped, .disposed:
       return (true, [])
@@ -876,16 +992,16 @@ private final class HALOutputUnit {
 
       self.lifecycleState = .stopped
 
-      let context = renderContext.pointee
-      context.renderState.pointee.resetVoices()
+      let pendingTriggers: [PlaybackTrigger] = withStoppedRenderContext { context in
+        guard preservingPendingTriggers else {
+          context.renderState.pointee.resetVoices()
+          context.control.pointee.playbackTriggerQueue.reset()
+          return []
+        }
+        let unstartedTriggers = context.renderState.pointee.drainUnstartedVoices()
+        let queuedTriggers = context.control.pointee.playbackTriggerQueue.drainAll()
 
-      let pendingTriggers: [UInt8]
-
-      if preservingPendingTriggers {
-        pendingTriggers = context.control.pointee.triggerQueue.drainAll()
-      } else {
-        context.control.pointee.triggerQueue.reset()
-        pendingTriggers = []
+        return unstartedTriggers + queuedTriggers
       }
 
       return (true, pendingTriggers)
@@ -893,7 +1009,7 @@ private final class HALOutputUnit {
   }
 
   @discardableResult
-  func dispose(preservingPendingTriggers: Bool = false) -> (disposed: Bool, pendingTriggers: [UInt8]) {
+  func dispose(preservingPendingTriggers: Bool = false) -> (disposed: Bool, pendingTriggers: [PlaybackTrigger]) {
     guard lifecycleState != .disposed else {
       return (true, [])
     }
@@ -921,6 +1037,11 @@ private final class HALOutputUnit {
     Self.deallocateRenderContext(renderContext)
 
     return (true, pendingTriggers)
+  }
+
+  private func withStoppedRenderContext<Result>(_ body: (RenderContext) -> Result) -> Result {
+    precondition(lifecycleState == .stopped, "Render state may only be mutated while the output unit is stopped")
+    return body(renderContext.pointee)
   }
 
   private static func checkStatus(_ status: OSStatus, operationName: String) throws(Error) {
@@ -1173,8 +1294,11 @@ private final class SoundEffectManager: @unchecked Sendable {
     }
   }
 
-  func play(soundEffect: SoundEffect) {
-    let trigger = soundEffect.rawValue
+  func play(soundEffect: SoundEffect, eventTimestampNanoseconds: UInt64) {
+    let trigger = PlaybackTrigger(
+      sampleIndex: soundEffect.rawValue,
+      eventTimestampNanoseconds: eventTimestampNanoseconds
+    )
 
     playbackQueue.async { [weak self] in
       self?.play(trigger: trigger)
@@ -1264,7 +1388,7 @@ private final class SoundEffectManager: @unchecked Sendable {
   private func configureOutputUnitAndObservers(
     for device: AudioDevice,
     requiredFramesPerSlice: UInt32? = nil,
-    startWithTriggers initialTriggers: [UInt8]? = nil,
+    startWithTriggers initialTriggers: [PlaybackTrigger]? = nil,
     failureContext: String = "configure output device"
   ) -> Bool {
     do {
@@ -1414,7 +1538,7 @@ private final class SoundEffectManager: @unchecked Sendable {
     for device: AudioDevice,
     sampleRate: Double? = nil,
     requiredFramesPerSlice: UInt32? = nil,
-    startWithTriggers initialTriggers: [UInt8]? = nil
+    startWithTriggers initialTriggers: [PlaybackTrigger]? = nil
   ) throws {
     let resolvedSampleRate = try sampleRate ?? device.nominalSampleRate
 
@@ -1507,7 +1631,7 @@ private final class SoundEffectManager: @unchecked Sendable {
     Log.error(message)
   }
 
-  private func play(trigger: UInt8) {
+  private func play(trigger: PlaybackTrigger) {
     dispatchPrecondition(condition: .onQueue(playbackQueue))
 
     if let outputUnit, outputUnit.isRunning {
@@ -1564,12 +1688,18 @@ private final class SoundEffectManager: @unchecked Sendable {
     }
   }
 
-  private func startOutputUnit(withInitialTriggers initialTriggers: [UInt8]) throws {
+  private func startOutputUnit(withInitialTriggers initialTriggers: [PlaybackTrigger]) throws {
     guard let outputUnit else {
       throw Error.outputUnitNotConfigured
     }
 
-    try outputUnit.start(initialGain: cachedAlertGain, initialTriggers: initialTriggers)
+    let isHardwareAlreadyRunning = currentDevice.flatMap { try? $0.isRunningSomewhere } ?? true
+
+    try outputUnit.start(
+      initialGain: cachedAlertGain,
+      initialTriggers: initialTriggers,
+      warmUpForColdHardware: !isHardwareAlreadyRunning
+    )
     scheduleIdleStop()
   }
 
@@ -1599,7 +1729,7 @@ private final class SoundEffectManager: @unchecked Sendable {
   }
 
   @discardableResult
-  private func disposeOutputUnit(preservingPendingTriggers: Bool = false) -> [UInt8] {
+  private func disposeOutputUnit(preservingPendingTriggers: Bool = false) -> [PlaybackTrigger] {
     idleStopTimer.cancel()
 
     guard let outputUnit else {
@@ -1747,16 +1877,16 @@ private final class ClickMonitor {
 
     switch event.type {
     case .leftMouseDown:
-      soundEffectManager.play(soundEffect: .leftClickDown)
+      soundEffectManager.play(soundEffect: .leftClickDown, eventTimestampNanoseconds: event.timestamp)
 
     case .leftMouseUp:
-      soundEffectManager.play(soundEffect: .leftClickUp)
+      soundEffectManager.play(soundEffect: .leftClickUp, eventTimestampNanoseconds: event.timestamp)
 
     case .otherMouseDown, .rightMouseDown:
-      soundEffectManager.play(soundEffect: .rightClickDown)
+      soundEffectManager.play(soundEffect: .rightClickDown, eventTimestampNanoseconds: event.timestamp)
 
     case .otherMouseUp, .rightMouseUp:
-      soundEffectManager.play(soundEffect: .rightClickUp)
+      soundEffectManager.play(soundEffect: .rightClickUp, eventTimestampNanoseconds: event.timestamp)
 
     default:
       break

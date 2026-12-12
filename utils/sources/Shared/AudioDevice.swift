@@ -172,6 +172,17 @@ struct AudioDevice: Equatable, Sendable {
     }
   }
 
+  var isRunningSomewhere: Bool {
+    get throws(Error) {
+      let isRunningSomewhere = try readProperty(
+        kAudioDevicePropertyDeviceIsRunningSomewhere,
+        named: "running state",
+        initialValue: UInt32(0)
+      )
+      return isRunningSomewhere != 0
+    }
+  }
+
   static func defaultDevice(_ kind: DefaultDeviceKind) throws(Error) -> AudioDevice? {
     var deviceID = kAudioDeviceUnknown
 
