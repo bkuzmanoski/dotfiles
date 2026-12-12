@@ -1188,7 +1188,6 @@ private final class SoundEffectManager: @unchecked Sendable {
   private let playbackQueueKey = DispatchSpecificKey<Void>()
   private let idleStopTimer: QueueTimer
   private let orphanOutputUnitCleanupTimer: QueueTimer
-
   private var outputUnit: HALOutputUnit?
   private var orphanedOutputUnits: [OrphanedOutputUnit] = []
   private var currentDevice: AudioDevice?
