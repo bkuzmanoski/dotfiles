@@ -1,4 +1,5 @@
-// Shared: CommandLineOptions Comparable FixedPointFormatStyle Log PrivateFramework ProcessSignals RunningProcess String
+// Shared: CommandLineOptions Comparable FixedPointFormatStyle Log MachTimebase PrivateFramework ProcessSignals
+// Shared: RunningProcess String
 
 import AppKit
 import IOKit.storage
@@ -134,24 +135,6 @@ private enum MachHost {
     }
 
     return result == KERN_SUCCESS ? info : nil
-  }
-}
-
-private enum MachTimebase {
-  private static let nanosecondsPerTick: Double = {
-    var timebase = mach_timebase_info_data_t()
-
-    mach_timebase_info(&timebase)
-
-    return Double(timebase.numer) / Double(timebase.denom)
-  }()
-
-  static func nanoseconds(fromTicks ticks: UInt64) -> Double {
-    return Double(ticks) * nanosecondsPerTick
-  }
-
-  static func duration(fromTicks ticks: UInt64) -> Duration {
-    return .seconds(nanoseconds(fromTicks: ticks) / 1_000_000_000)
   }
 }
 
