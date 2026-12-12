@@ -10,7 +10,7 @@ enum Configuration {
     WindowIdentity(bundleIdentifier: "com.raycast.macos", title: "AI Chat"),
     WindowIdentity(bundleIdentifier: "com.raycast.macos", title: "Notes")
   ]
-  static let hoverDelay: Duration = .milliseconds(100)
+  static let hoverDelay: Duration = .milliseconds(150)
   static let crossDisplayHoverDelay: Duration = .milliseconds(60)
   static let focusChangeGracePeriod: Duration = .milliseconds(500)
   static let jitterThreshold = 3
