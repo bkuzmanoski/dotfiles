@@ -2,14 +2,14 @@
 
 import AppKit
 
-enum Configuration {
+private enum Configuration {
   static let subsystem = "industries.britown.ScrollToZoom"
   static let modifierKey: CGEventFlags = .maskAlternate
   static let zoomSensitivity = 0.005
 }
 
 @MainActor
-final class ZoomManager {
+private final class ZoomManager {
   private let startDate = Date.now
   private let modifierFlagsMask = CGEventFlags.modifierFlagsMask.union(.maskSecondaryFn)
   private let modifierKey: CGEventFlags
@@ -134,7 +134,7 @@ final class ZoomManager {
 }
 
 @MainActor
-final class AppDelegate: NSObject, AgentDelegate {
+private final class AppDelegate: NSObject, AgentDelegate {
   private var zoomManager: ZoomManager?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -161,7 +161,7 @@ final class AppDelegate: NSObject, AgentDelegate {
   }
 }
 
-enum IPCCommand: String, AgentIPCCommand {
+private enum IPCCommand: String, AgentIPCCommand {
   case printLog = "print-log"
   case quit
 }

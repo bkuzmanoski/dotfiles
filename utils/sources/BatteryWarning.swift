@@ -4,14 +4,14 @@ import AppKit
 import IOKit.ps
 import notify
 
-enum Configuration {
+private enum Configuration {
   static let subsystem = "industries.britown.BatteryWarning"
   static let warningThresholdChargePercentage = 10
   static let urgentWarningThresholdMinutesRemaining = 15
   static let urgentWarningSoundFilePath = "~/.dotfiles/utils/assets/low-battery-warning.wav"
 }
 
-struct BatteryStatus: Equatable {
+private struct BatteryStatus: Equatable {
   enum Error: Swift.Error, LocalizedError {
     case failedToRegisterForNotifications(status: UInt32)
 
@@ -101,7 +101,7 @@ struct BatteryStatus: Equatable {
 }
 
 @MainActor
-final class StatusItemManager {
+private final class StatusItemManager {
   private static let autosaveName = "BatteryWarning"
   private static let pulseAnimationKey = "pulse"
   private static let pulseAnimation: CABasicAnimation = {
@@ -227,7 +227,7 @@ final class StatusItemManager {
 }
 
 @MainActor
-final class AppDelegate: NSObject, AgentDelegate {
+private final class AppDelegate: NSObject, AgentDelegate {
   private var statusItemManager: StatusItemManager?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -252,7 +252,7 @@ final class AppDelegate: NSObject, AgentDelegate {
   }
 }
 
-enum IPCCommand: String, AgentIPCCommand {
+private enum IPCCommand: String, AgentIPCCommand {
   case toggle
   case printLog = "print-log"
   case quit

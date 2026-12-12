@@ -3,7 +3,7 @@
 
 import AppKit
 
-enum Configuration {
+private enum Configuration {
   static let labelForegroundColor: NSColor = .white
   static let labelBackgroundColor: NSColor = .systemRed
   static let labelMargin: CGFloat = 6.0
@@ -12,18 +12,18 @@ enum Configuration {
   static let labelOffset: CGFloat = 8.0
 }
 
-extension NSColorSpace {
+private extension NSColorSpace {
   static let extendedDisplayP3 =
     CGColorSpace(name: CGColorSpace.extendedDisplayP3).flatMap(NSColorSpace.init(cgColorSpace:)) ?? .displayP3
 }
 
-extension NSColor {
+private extension NSColor {
   func formatted<S: FormatStyle>(_ style: S) -> S.FormatOutput where S.FormatInput == NSColor {
     return style.format(self)
   }
 }
 
-extension NSFont {
+private extension NSFont {
   func widestString(in candidates: [String]) -> String? {
     let attributes: [NSAttributedString.Key: Any] = [.font: self]
 
@@ -43,7 +43,7 @@ extension NSFont {
   }
 }
 
-struct HexIntegerFormatStyle<Value: UnsignedInteger>: FormatStyle {
+private struct HexIntegerFormatStyle<Value: UnsignedInteger>: FormatStyle {
   typealias FormatInput = Value
   typealias FormatOutput = String
 
@@ -56,14 +56,14 @@ struct HexIntegerFormatStyle<Value: UnsignedInteger>: FormatStyle {
   }
 }
 
-extension FormatStyle {
+private extension FormatStyle {
   static func hex<Value>(padTo length: Int = 2, uppercase: Bool = false) -> Self
   where Self == HexIntegerFormatStyle<Value> {
     return HexIntegerFormatStyle(padToLength: length, uppercase: uppercase)
   }
 }
 
-struct RGBFormatStyle: FormatStyle {
+private struct RGBFormatStyle: FormatStyle {
   typealias FormatInput = NSColor
   typealias FormatOutput = String
 
@@ -172,7 +172,7 @@ struct RGBFormatStyle: FormatStyle {
   }
 }
 
-enum PixelCapture {
+private enum PixelCapture {
   enum Error: Swift.Error, LocalizedError {
     case captureFailed
     case unsupportedColorSpace
@@ -307,7 +307,7 @@ enum PixelCapture {
   }
 }
 
-final class LabelView: NSView {
+private final class LabelView: NSView {
   private static let labelFont: NSFont = .systemFont(ofSize: NSFont.labelFontSize, weight: .regular)
   private static let textAttributes: [NSAttributedString.Key: Any] = [
     .font: labelFont,
@@ -380,7 +380,7 @@ final class LabelView: NSView {
 }
 
 @MainActor
-final class LiveColorPreview {
+private final class LiveColorPreview {
   enum Error: Swift.Error, LocalizedError {
     case alreadyRunning
 
@@ -864,7 +864,7 @@ final class LiveColorPreview {
   }
 }
 
-struct CommandLineOptions: ParsableCommandLineOptions {
+private struct CommandLineOptions: ParsableCommandLineOptions {
   static let usageDescription = """
     Usage:
       \(ProcessInfo.processInfo.processName) [options]

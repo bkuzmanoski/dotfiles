@@ -3,7 +3,7 @@
 import AppKit
 import Carbon.HIToolbox
 
-enum Configuration {
+private enum Configuration {
   static let subsystem = "industries.britown.RightCommandHotkeys"
   static let keymap = [
     CGKeyCode(kVK_ANSI_L): CGKeyCode(kVK_LeftArrow),
@@ -15,7 +15,7 @@ enum Configuration {
 }
 
 @MainActor
-final class HotkeyManager {
+private final class HotkeyManager {
   private let startDate = Date.now
   private let keymap: [CGKeyCode: CGKeyCode]
   private let eventTap: EventTap
@@ -102,7 +102,7 @@ final class HotkeyManager {
 }
 
 @MainActor
-final class AppDelegate: NSObject, AgentDelegate {
+private final class AppDelegate: NSObject, AgentDelegate {
   private var hotkeyManager: HotkeyManager?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -126,7 +126,7 @@ final class AppDelegate: NSObject, AgentDelegate {
   }
 }
 
-enum IPCCommand: String, AgentIPCCommand {
+private enum IPCCommand: String, AgentIPCCommand {
   case printLog = "print-log"
   case quit
 }

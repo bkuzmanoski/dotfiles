@@ -3,7 +3,7 @@
 import AppKit
 import System
 
-enum Configuration {
+private enum Configuration {
   static let subsystem = "industries.britown.HideMenuBarItems"
 }
 
@@ -22,7 +22,7 @@ private extension NSScreen {
   }
 }
 
-enum MenuBarAgentPositionStore {
+private enum MenuBarAgentPositionStore {
   enum Error: Swift.Error, LocalizedError {
     case permissionDenied(path: String)
     case notReadable(path: String, underlyingError: any Swift.Error)
@@ -267,7 +267,7 @@ enum MenuBarAgentPositionStore {
   }
 }
 
-final class MenuBarAgentOverflowMonitor: Sendable {
+private final class MenuBarAgentOverflowMonitor: Sendable {
   let events: AsyncStream<Void>
 
   private static let logExecutableURL = URL(filePath: "/usr/bin/log")
@@ -429,7 +429,7 @@ final class MenuBarAgentOverflowMonitor: Sendable {
   }
 }
 
-enum MenuBarAgentLayoutInspector {
+private enum MenuBarAgentLayoutInspector {
   enum Error: Swift.Error, LocalizedError {
     case notRunning
     case layoutNotSettled
@@ -753,7 +753,7 @@ enum MenuBarAgentLayoutInspector {
   }
 }
 
-enum MenuBarOwnerLayoutInspector {
+private enum MenuBarOwnerLayoutInspector {
   struct Metrics: Sendable {
     let appNameMaxX: CGFloat
     let menusMaxX: CGFloat
@@ -810,7 +810,7 @@ enum MenuBarOwnerLayoutInspector {
 // display, the first status item that doesn't fit must also exceed the width of the overflow area (spanning from the
 // right edge of the app name menu to where the overflow indicator would appear), causing MenuBarAgent to drop that
 // status item and every menu bar item to its left.
-enum SpacerStatusItemLengthSolver {
+private enum SpacerStatusItemLengthSolver {
   struct DisplayConstraints: Sendable {
     let width: Int
     let visibleStatusItemsMinX: Int
@@ -1292,7 +1292,7 @@ enum SpacerStatusItemLengthSolver {
 }
 
 @MainActor
-final class MenuBarItemVisibilityController {
+private final class MenuBarItemVisibilityController {
   enum Error: Swift.Error, LocalizedError {
     case rightToLeftLayoutUnsupported
 
@@ -1873,7 +1873,7 @@ final class MenuBarItemVisibilityController {
 }
 
 @MainActor
-final class AppDelegate: NSObject, AgentDelegate {
+private final class AppDelegate: NSObject, AgentDelegate {
   private var menuBarItemVisibilityController: MenuBarItemVisibilityController?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -1903,7 +1903,7 @@ final class AppDelegate: NSObject, AgentDelegate {
   }
 }
 
-enum IPCCommand: String, AgentIPCCommand {
+private enum IPCCommand: String, AgentIPCCommand {
   case toggle
   case printLog = "print-log"
   case quit

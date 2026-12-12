@@ -3,7 +3,7 @@
 
 import AppKit
 
-enum Configuration {
+private enum Configuration {
   static let subsystem = "industries.britown.FocusFollowsMouse"
   static let exemptBundleIdentifiers: Set<String> = ["com.anthropic.claudefordesktop"]
   static let focusableFloatingWindows: Set<WindowIdentity> = [
@@ -16,7 +16,7 @@ enum Configuration {
   static let jitterThreshold = 3
 }
 
-struct WindowIdentity: Hashable {
+private struct WindowIdentity: Hashable {
   let bundleIdentifier: String
   let title: String
 }
@@ -34,7 +34,7 @@ func SameProcess(
 ) -> OSStatus
 
 @MainActor
-final class FocusChangeMonitor {
+private final class FocusChangeMonitor {
   struct FocusChange {
     let processIdentifier: pid_t
     let windowID: CGWindowID?
@@ -246,7 +246,7 @@ final class FocusChangeMonitor {
 }
 
 @MainActor
-final class FocusManager {
+private final class FocusManager {
   private struct FocusedTarget {
     let processIdentifier: pid_t
     let windowID: CGWindowID
@@ -713,7 +713,7 @@ final class FocusManager {
 }
 
 @MainActor
-final class AppDelegate: NSObject, AgentDelegate {
+private final class AppDelegate: NSObject, AgentDelegate {
   private var focusManager: FocusManager?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -747,7 +747,7 @@ final class AppDelegate: NSObject, AgentDelegate {
   }
 }
 
-enum IPCCommand: String, AgentIPCCommand {
+private enum IPCCommand: String, AgentIPCCommand {
   case toggle
   case printLog = "print-log"
   case quit

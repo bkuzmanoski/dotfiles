@@ -4,7 +4,7 @@
 
 import Foundation
 
-enum Configuration {
+private enum Configuration {
   static let sampleRate = 48_000.0
   static let renderDuration = 0.15
   static let stopPadding = 0.05
@@ -16,23 +16,23 @@ enum Configuration {
   static let defaultGainDecibels = 14.0
 }
 
-extension Data {
+private extension Data {
   mutating func appendLittleEndian<Value: FixedWidthInteger>(_ value: Value) {
     Swift.withUnsafeBytes(of: value.littleEndian) { append(contentsOf: $0) }
   }
 }
 
-enum FilterType {
+private enum FilterType {
   case bandpass
   case lowpass
 }
 
-enum Layer {
+private enum Layer {
   case tone(frequency: Glide, envelope: Envelope)
   case noise(filterType: FilterType, frequency: Double, q: Double, envelope: Envelope)
 }
 
-struct Envelope {
+private struct Envelope {
   let attack: Double
   let decay: Double
   let peak: Double
@@ -56,7 +56,7 @@ struct Envelope {
   }
 }
 
-struct Glide {
+private struct Glide {
   let from: Double
   let to: Double
   let duration: Double
@@ -70,7 +70,7 @@ struct Glide {
   }
 }
 
-struct Biquad {
+private struct Biquad {
   private var b0 = 0.0
   private var b1 = 0.0
   private var b2 = 0.0
@@ -120,12 +120,12 @@ struct Biquad {
   }
 }
 
-struct StereoSignal {
+private struct StereoSignal {
   var left: [Double]
   var right: [Double]
 }
 
-struct SplitMix64: RandomNumberGenerator {
+private struct SplitMix64: RandomNumberGenerator {
   var state: UInt64
 
   mutating func next() -> UInt64 {
@@ -139,7 +139,7 @@ struct SplitMix64: RandomNumberGenerator {
   }
 }
 
-struct Modifiers {
+private struct Modifiers {
   var pitch = 1.0
   var level = 1.0
   var length = 1.0
@@ -158,7 +158,7 @@ struct Modifiers {
   }
 }
 
-enum Theme: String, CaseIterable {
+private enum Theme: String, CaseIterable {
   case `default`
   case press
 
@@ -211,7 +211,7 @@ enum Theme: String, CaseIterable {
   }
 }
 
-enum Renderer {
+private enum Renderer {
   private static let roomSendGain = 0.08
   private static let roomImpulseResponseDuration = 0.25
   private static let roomPredelay = 0.008
@@ -328,7 +328,7 @@ enum Renderer {
   }
 }
 
-enum WAVFile {
+private enum WAVFile {
   private static let channelCount: UInt16 = 2
   private static let bitsPerSample: UInt16 = 16
   private static let blockAlignment = channelCount * bitsPerSample / 8
@@ -391,7 +391,7 @@ enum WAVFile {
   }
 }
 
-struct CommandLineOptions: ParsableCommandLineOptions {
+private struct CommandLineOptions: ParsableCommandLineOptions {
   static let usageDescription = """
     Usage:
       \(ProcessInfo.processInfo.processName) [options] <theme> <output-directory>

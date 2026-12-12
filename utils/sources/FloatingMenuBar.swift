@@ -2,7 +2,7 @@
 
 import AppKit
 
-enum Configuration {
+private enum Configuration {
   static let subsystem = "industries.britown.FloatingMenuBar"
   static let modifierKey = CGEventFlags.maskCommand
   static let submenuImageTopLevelTitles: [String: Set<String>] = [
@@ -11,13 +11,13 @@ enum Configuration {
   static let minimumMenuWidth: CGFloat = 160.0
 }
 
-extension NSAccessibility.Attribute {
+private extension NSAccessibility.Attribute {
   static let menuItemCommandCharacter = NSAccessibility.Attribute(rawValue: kAXMenuItemCmdCharAttribute)
   static let menuItemCommandModifiers = NSAccessibility.Attribute(rawValue: kAXMenuItemCmdModifiersAttribute)
   static let menuItemMarkCharacter = NSAccessibility.Attribute(rawValue: kAXMenuItemMarkCharAttribute)
 }
 
-extension NSEvent.ModifierFlags {
+private extension NSEvent.ModifierFlags {
   init(axMenuItemModifiers: AXMenuItemModifiers) {
     self.init(
       [
@@ -32,7 +32,7 @@ extension NSEvent.ModifierFlags {
 }
 
 @MainActor
-final class AppMenu {
+private final class AppMenu {
   enum Error: Swift.Error, LocalizedError {
     case failedToRetrieveMenuBarElement(application: NSRunningApplication, underlyingError: any Swift.Error)
     case failedToBuildMenu(application: NSRunningApplication, underlyingError: any Swift.Error)
@@ -288,7 +288,7 @@ final class AppMenu {
 }
 
 @MainActor
-final class AppDelegate: NSObject, AgentDelegate {
+private final class AppDelegate: NSObject, AgentDelegate {
   private let startDate = Date.now
   private var eventTap: EventTap?
 
@@ -347,7 +347,7 @@ final class AppDelegate: NSObject, AgentDelegate {
   }
 }
 
-enum IPCCommand: String, AgentIPCCommand {
+private enum IPCCommand: String, AgentIPCCommand {
   case printLog = "print-log"
   case quit
 }

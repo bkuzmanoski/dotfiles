@@ -2,7 +2,7 @@
 
 import AppKit
 
-enum Configuration {
+private enum Configuration {
   static let subsystem = "industries.britown.AutoLaunchCoreEQ"
   static let targetDeviceNameSubstring = "AirPods Pro"
   static let applicationBundleIdentifier = "com.andreypudov.coreeq"
@@ -11,7 +11,7 @@ enum Configuration {
 }
 
 @MainActor
-final class ApplicationManager {
+private final class ApplicationManager {
   private enum Action {
     case launch
     case quit
@@ -162,7 +162,7 @@ final class ApplicationManager {
 }
 
 @MainActor
-final class AppDelegate: NSObject, AgentDelegate {
+private final class AppDelegate: NSObject, AgentDelegate {
   private var applicationManager: ApplicationManager?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -181,7 +181,7 @@ final class AppDelegate: NSObject, AgentDelegate {
   }
 }
 
-enum IPCCommand: String, AgentIPCCommand {
+private enum IPCCommand: String, AgentIPCCommand {
   case printLog = "print-log"
   case quit
 }

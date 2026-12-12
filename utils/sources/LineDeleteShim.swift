@@ -3,14 +3,14 @@
 import AppKit
 import Carbon.HIToolbox
 
-enum Configuration {
+private enum Configuration {
   static let subsystem = "industries.britown.LineDeleteShim"
   static let targetBundleIdentifiers: Set<String> = ["com.raycast.macos"]
   static let fallbackKeyRepeatInterval = 6
   static let fallbackKeyRepeatInitialDelay = 25
 }
 
-struct KeyRepeatSettings {
+private struct KeyRepeatSettings {
   private static let tick: Duration = .nanoseconds(1_000_000_000 / 60)
 
   let initialDelay: Duration
@@ -39,7 +39,7 @@ struct KeyRepeatSettings {
 }
 
 @MainActor
-final class LineDeleteManager {
+private final class LineDeleteManager {
   private let startDate = Date.now
   private let synthesizedEventMarker: Int64 = 0x4c44_4744
   private let eventSettlingDelay: Duration = .milliseconds(30)
@@ -213,7 +213,7 @@ final class LineDeleteManager {
 }
 
 @MainActor
-final class AppDelegate: NSObject, AgentDelegate {
+private final class AppDelegate: NSObject, AgentDelegate {
   private var lineDeleteManager: LineDeleteManager?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -240,7 +240,7 @@ final class AppDelegate: NSObject, AgentDelegate {
   }
 }
 
-enum IPCCommand: String, AgentIPCCommand {
+private enum IPCCommand: String, AgentIPCCommand {
   case printLog = "print-log"
   case quit
 }

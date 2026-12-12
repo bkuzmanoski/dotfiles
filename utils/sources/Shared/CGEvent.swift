@@ -5,7 +5,7 @@ extension CGEventType {
   static let dockControl = CGEventType(rawValue: 30)!
 }
 
-extension CGEventField {
+private extension CGEventField {
   static let cgsEventType = CGEventField(rawValue: 55)!
   static let gestureHIDType = CGEventField(rawValue: 110)!
   static let gestureZoomValue = CGEventField(rawValue: 113)!

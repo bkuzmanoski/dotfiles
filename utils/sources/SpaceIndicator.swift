@@ -3,11 +3,11 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-enum Configuration {
+private enum Configuration {
   static let subsystem = "industries.britown.SpaceIndicator"
 }
 
-extension MainActor {
+private extension MainActor {
   static func runOrDispatch(_ body: @escaping @Sendable @MainActor () -> Void) {
     if Thread.isMainThread {
       MainActor.assumeIsolated(body)
@@ -17,13 +17,13 @@ extension MainActor {
   }
 }
 
-struct Space: Identifiable, Equatable {
+private struct Space: Identifiable, Equatable {
   let id: SpaceID
   var isCurrent: Bool
   var trackedApps: [TrackedApp]
 }
 
-struct TrackedApp: Identifiable, Equatable {
+private struct TrackedApp: Identifiable, Equatable {
   let processIdentifier: pid_t
   let name: String
   let icon: NSImage
@@ -49,14 +49,14 @@ struct TrackedApp: Identifiable, Equatable {
   }
 }
 
-struct TrackedWindow: Hashable {
+private struct TrackedWindow: Hashable {
   let id: CGWindowID
   let processIdentifier: pid_t
   let spaceID: SpaceID
 }
 
 @MainActor
-final class SpaceMonitor {
+private final class SpaceMonitor {
   enum Error: Swift.Error, LocalizedError {
     case failedToRegisterForNotifications(eventType: SLSEventType, underlyingError: CGError)
 
@@ -186,7 +186,7 @@ final class SpaceMonitor {
 
 @MainActor
 @Observable
-final class SpaceIndicatorModel {
+private final class SpaceIndicatorModel {
   private(set) var mainScreenDisplayIdentifier = NSScreen.main?.displayIdentifier
   private(set) var displaySpaces: [DisplayIdentifier: DisplaySpaces] = [:]
   private(set) var spaceTrackedWindows: [SpaceID: Set<TrackedWindow>] = [:]
@@ -493,7 +493,7 @@ final class SpaceIndicatorModel {
   }
 }
 
-struct SpaceIndicatorView: View {
+private struct SpaceIndicatorView: View {
   private enum IconMetrics {
     static let size: CGFloat = 17.0
     static let paddingCropScale: CGFloat = 32 / 28
@@ -558,14 +558,14 @@ struct SpaceIndicatorView: View {
   }
 }
 
-final class PassthroughHostingView<Content: View>: NSHostingView<Content> {
+private final class PassthroughHostingView<Content: View>: NSHostingView<Content> {
   override func hitTest(_ point: NSPoint) -> NSView? {
     return nil
   }
 }
 
 @MainActor
-final class StatusItemManager {
+private final class StatusItemManager {
   private static let missionControlBundleIdentifier = "com.apple.exposelauncher"
   private static let autosaveName = "SpaceIndicator"
 
@@ -648,7 +648,7 @@ final class StatusItemManager {
 }
 
 @MainActor
-final class AppDelegate: NSObject, AgentDelegate {
+private final class AppDelegate: NSObject, AgentDelegate {
   private var statusItemManager: StatusItemManager?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -677,7 +677,7 @@ final class AppDelegate: NSObject, AgentDelegate {
   }
 }
 
-enum IPCCommand: String, AgentIPCCommand {
+private enum IPCCommand: String, AgentIPCCommand {
   case toggle
   case printLog = "print-log"
   case quit

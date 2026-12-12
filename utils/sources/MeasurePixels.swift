@@ -3,7 +3,7 @@
 import ScreenCaptureKit
 import System
 
-enum Configuration {
+private enum Configuration {
   static let subsystem = "industries.britown.MeasurePixels"
   static let screenOverlayColor: NSColor = .black.withAlphaComponent(0.1)
   static let measurementLineColor: NSColor = .systemRed
@@ -17,7 +17,7 @@ enum Configuration {
   static let spanMeasurementRGBDifferenceThreshold = 20
 }
 
-extension NSCursor {
+private extension NSCursor {
   @MainActor static let screenshotSelection: NSCursor? = named("screenshotselection")
 
   static func named(_ name: String) -> NSCursor? {
@@ -41,7 +41,7 @@ extension NSCursor {
   }
 }
 
-extension CGContext {
+private extension CGContext {
   func withBlendMode(_ blendMode: CGBlendMode, _ body: () -> Void) {
     saveGState()
     setBlendMode(blendMode)
@@ -50,26 +50,26 @@ extension CGContext {
   }
 }
 
-extension CGFloat {
+private extension CGFloat {
   var compactString: String { Double(self).formatted(.number.precision(.fractionLength(0...2)).grouping(.never)) }
 }
 
-enum HorizontalDirection {
+private enum HorizontalDirection {
   case leading
   case trailing
 }
 
-enum VerticalDirection {
+private enum VerticalDirection {
   case upward
   case downward
 }
 
-enum Axis {
+private enum Axis {
   case horizontal
   case vertical
 }
 
-enum Measurement: Equatable {
+private enum Measurement: Equatable {
   case region(RegionMeasurement)
   case span(SpanMeasurement)
 
@@ -81,7 +81,7 @@ enum Measurement: Equatable {
   }
 }
 
-struct RegionMeasurement: Equatable {
+private struct RegionMeasurement: Equatable {
   let startLocation: CGPoint
   let endLocation: CGPoint
 
@@ -104,7 +104,7 @@ struct RegionMeasurement: Equatable {
   }
 }
 
-struct SpanMeasurement: Equatable {
+private struct SpanMeasurement: Equatable {
   let referenceLocation: CGPoint
   let axis: Axis
   let startLocation: CGPoint
@@ -120,16 +120,16 @@ struct SpanMeasurement: Equatable {
   var formattedString: String { "\(length.compactString)" }
 }
 
-typealias BGRAPixel = UInt32
+private typealias BGRAPixel = UInt32
 
-extension BGRAPixel {
+private extension BGRAPixel {
   var blueComponent: UInt8 { UInt8(self & 0xff) }
   var greenComponent: UInt8 { UInt8((self >> 8) & 0xff) }
   var redComponent: UInt8 { UInt8((self >> 16) & 0xff) }
   var alphaComponent: UInt8 { UInt8((self >> 24) & 0xff) }
 }
 
-struct ScreenCapture {
+private struct ScreenCapture {
   enum Error: Swift.Error, LocalizedError {
     case unsupportedPixelFormat(
       byteOrder: CGImageByteOrderInfo,
@@ -200,7 +200,7 @@ struct ScreenCapture {
   }
 }
 
-extension UnsafeBufferPointer where Element == BGRAPixel {
+private extension UnsafeBufferPointer where Element == BGRAPixel {
   func hasRGBDifference(
     startingAt startIndex1: Int,
     and startIndex2: Int,
@@ -234,7 +234,7 @@ extension UnsafeBufferPointer where Element == BGRAPixel {
   }
 }
 
-enum EdgeDetector {
+private enum EdgeDetector {
   static func detect(
     edgesIn screenCapture: ScreenCapture,
     from location: CGPoint,
@@ -361,7 +361,7 @@ enum EdgeDetector {
   }
 }
 
-enum ScreenCaptureService {
+private enum ScreenCaptureService {
   enum Error: Swift.Error, LocalizedError {
     case screenNotFound(CGDirectDisplayID)
     case displayNotFound(CGDirectDisplayID)
@@ -413,12 +413,12 @@ enum ScreenCaptureService {
   }
 }
 
-final class OverlayWindow: NSWindow {
+private final class OverlayWindow: NSWindow {
   override var canBecomeKey: Bool { true }
 }
 
 @MainActor
-protocol MeasurementViewDelegate: AnyObject {
+private protocol MeasurementViewDelegate: AnyObject {
   func measurementView(_ view: MeasurementView, didMoveMouseTo locationInWindow: CGPoint)
   func measurementView(_ view: MeasurementView, didClickAt locationInWindow: CGPoint)
   func measurementView(_ view: MeasurementView, didChangeModifierFlags flags: NSEvent.ModifierFlags)
@@ -427,7 +427,7 @@ protocol MeasurementViewDelegate: AnyObject {
   func measurementViewDidRequestRedo(_ view: MeasurementView)
 }
 
-final class MeasurementView: NSView {
+private final class MeasurementView: NSView {
   private struct Label {
     enum Position {
       case leading
@@ -827,12 +827,12 @@ final class MeasurementView: NSView {
   }
 }
 
-enum AppMode: String {
+private enum AppMode: String {
   case single
   case continuous
 }
 
-struct MeasurementStyle {
+private struct MeasurementStyle {
   let measurementLineColor: NSColor
   let measurementAreaColor: NSColor
   let spanMeasurementLineEndCapLength: CGFloat?
@@ -875,7 +875,7 @@ struct MeasurementStyle {
 }
 
 @MainActor
-final class MeasurementSession {
+private final class MeasurementSession {
   enum Error: Swift.Error, LocalizedError {
     case failedToDetermineDisplayID
     case failedToDetermineSpaceID
@@ -1366,7 +1366,7 @@ extension MeasurementSession: MeasurementViewDelegate {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+private final class AppDelegate: NSObject, NSApplicationDelegate {
   private let appMode: AppMode
   private var measurementSession: MeasurementSession?
 
@@ -1443,7 +1443,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 }
 
-enum IPCCommand {
+private enum IPCCommand {
   case activate(appMode: AppMode)
 
   static let notificationName = Notification.Name("\(Configuration.subsystem).IPCCommand")

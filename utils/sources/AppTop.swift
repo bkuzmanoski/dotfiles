@@ -4,7 +4,7 @@ import AppKit
 import IOKit.storage
 import System
 
-extension FilePath {
+private extension FilePath {
   var applicationBundleName: String? {
     var reversedComponents = components.reversed().makeIterator()
 
@@ -22,7 +22,7 @@ extension FilePath {
   }
 }
 
-extension FileDescriptor {
+private extension FileDescriptor {
   func waitUntilReadable(timeout: Duration) -> Bool {
     var pollDescriptor = pollfd(fd: rawValue, events: Int16(POLLIN), revents: 0)
     return poll(&pollDescriptor, 1, Int32((timeout / .milliseconds(1)).rounded(.up))) > 0
@@ -39,13 +39,13 @@ extension FileDescriptor {
   }
 }
 
-extension host_cpu_load_info {
+private extension host_cpu_load_info {
   var userTicks: UInt32 { cpu_ticks.0 &+ cpu_ticks.3 }
   var systemTicks: UInt32 { cpu_ticks.1 }
   var idleTicks: UInt32 { cpu_ticks.2 }
 }
 
-extension CFDictionary {
+private extension CFDictionary {
   func int64Value(forKey key: CFString) -> Int64? {
     guard let rawValue = CFDictionaryGetValue(self, Unmanaged.passUnretained(key).toOpaque()) else {
       return nil
@@ -69,13 +69,13 @@ extension CFDictionary {
   }
 }
 
-extension UnsignedInteger {
+private extension UnsignedInteger {
   func delta(since earlierValue: Self) -> Self {
     return self > earlierValue ? self - earlierValue : 0
   }
 }
 
-extension Double {
+private extension Double {
   func divided(by divisor: Double) -> Double? {
     return divisor > 0 ? self / divisor : nil
   }
@@ -85,7 +85,7 @@ extension Double {
   }
 }
 
-extension String {
+private extension String {
   var sanitizedForTerminal: String {
     guard utf8.contains(where: { $0 < 0x20 || $0 == 0x7F || $0 == 0xC2 }) else {
       return self
@@ -101,7 +101,7 @@ extension String {
   }
 }
 
-enum MachHost {
+private enum MachHost {
   private static let port = mach_host_self()
 
   static let pageSize: UInt64 = {
@@ -137,7 +137,7 @@ enum MachHost {
   }
 }
 
-enum MachTimebase {
+private enum MachTimebase {
   private static let nanosecondsPerTick: Double = {
     var timebase = mach_timebase_info_data_t()
 
@@ -155,7 +155,7 @@ enum MachTimebase {
   }
 }
 
-enum SystemControl {
+private enum SystemControl {
   static func integer(named name: String) -> Int? {
     var value: Int32 = 0
     var size = MemoryLayout<Int32>.size
@@ -184,7 +184,7 @@ enum SystemControl {
   }
 }
 
-enum CoreType {
+private enum CoreType {
   case superCore
   case performanceCore
   case efficiencyCore
@@ -229,7 +229,7 @@ enum CoreType {
   }
 }
 
-struct SampleClock {
+private struct SampleClock {
   struct Interval {
     let startTime: UInt64
     let duration: Duration
@@ -257,7 +257,7 @@ struct SampleClock {
   }
 }
 
-struct CPUUsage {
+private struct CPUUsage {
   static let zero = CPUUsage(userPercentage: 0, systemPercentage: 0, idlePercentage: 0)
 
   let userPercentage: Double
@@ -284,7 +284,7 @@ struct CPUUsage {
   }
 }
 
-struct LoadAverages {
+private struct LoadAverages {
   static let zero = LoadAverages(oneMinute: 0, fiveMinutes: 0, fifteenMinutes: 0)
 
   let oneMinute: Double
@@ -302,7 +302,7 @@ struct LoadAverages {
   }
 }
 
-struct MemoryUsage {
+private struct MemoryUsage {
   let usedBytes: UInt64
   let wiredBytes: UInt64
   let compressedBytes: UInt64
@@ -329,7 +329,7 @@ struct MemoryUsage {
   }
 }
 
-struct TransferByteCounts {
+private struct TransferByteCounts {
   static let zero = TransferByteCounts(inbound: 0, outbound: 0)
 
   var inbound: UInt64
@@ -348,7 +348,7 @@ struct TransferByteCounts {
   }
 }
 
-struct TransferRates {
+private struct TransferRates {
   let inboundBytesPerSecond: Double
   let outboundBytesPerSecond: Double
 
@@ -368,7 +368,7 @@ struct TransferRates {
   }
 }
 
-struct SystemUsage {
+private struct SystemUsage {
   struct Rates {
     let cpu: CPUUsage
     let disk: TransferRates
@@ -380,7 +380,7 @@ struct SystemUsage {
   let rates: Rates?
 }
 
-struct SystemUsageSampler {
+private struct SystemUsageSampler {
   private struct DiskSampler {
     private var previousDriveByteCounts: [UInt64: TransferByteCounts] = [:]
 
@@ -576,7 +576,7 @@ struct SystemUsageSampler {
 @_silgen_name("responsibility_get_pid_responsible_for_pid")
 func responsibility_get_pid_responsible_for_pid(_ processIdentifier: pid_t) -> pid_t
 
-extension RunningProcess {
+private extension RunningProcess {
   struct UsageSample {
     let startTime: UInt64
     let cpuTicks: UInt64
@@ -715,7 +715,7 @@ extension RunningProcess {
   }
 }
 
-struct ProcessOwner: Identifiable {
+private struct ProcessOwner: Identifiable {
   enum Kind {
     case application
     case process
@@ -787,7 +787,7 @@ struct ProcessOwner: Identifiable {
   }
 }
 
-struct ProcessMetadata {
+private struct ProcessMetadata {
   let processIdentifier: pid_t
   let name: String
   let parentProcessIdentifier: pid_t?
@@ -812,7 +812,7 @@ struct ProcessMetadata {
   }
 }
 
-struct ResourceUsage {
+private struct ResourceUsage {
   struct Rates {
     let cpuPercentage: Double
     let disk: TransferRates
@@ -823,19 +823,19 @@ struct ResourceUsage {
   let rates: Rates?
 }
 
-struct ProcessOwnerUsage: Identifiable {
+private struct ProcessOwnerUsage: Identifiable {
   let processOwner: ProcessOwner
   let usage: ResourceUsage
 
   var id: ProcessOwner.ID { processOwner.id }
 }
 
-struct ProcessUsage {
+private struct ProcessUsage {
   let process: ProcessMetadata
   let usage: ResourceUsage
 }
 
-struct ProcessUsageSnapshot {
+private struct ProcessUsageSnapshot {
   var processOwners: [ProcessOwnerUsage]
   let processes: [ProcessUsage]
   let applicationCount: Int
@@ -843,7 +843,7 @@ struct ProcessUsageSnapshot {
   let isBaseline: Bool
 }
 
-struct NetworkStatisticsFramework {
+private struct NetworkStatisticsFramework {
   typealias ManagerReference = OpaquePointer
   typealias SourceReference = OpaquePointer
   typealias SourceAddedHandler = @convention(block) (SourceReference?, UnsafeMutableRawPointer?) -> Void
@@ -890,7 +890,7 @@ struct NetworkStatisticsFramework {
 }
 
 @MainActor
-final class NetworkFlowMonitor {
+private final class NetworkFlowMonitor {
   enum Error: Swift.Error, LocalizedError {
     case failedToCreateManager
 
@@ -1005,7 +1005,7 @@ final class NetworkFlowMonitor {
 }
 
 @MainActor
-final class ProcessUsageSampler {
+private final class ProcessUsageSampler {
   private struct TrackedProcess {
     let metadata: ProcessMetadata
     let bsdInfo: RunningProcess.BSDInfo?
@@ -1169,7 +1169,7 @@ final class ProcessUsageSampler {
   }
 }
 
-struct ThreadUsage: Identifiable {
+private struct ThreadUsage: Identifiable {
   struct CPU {
     let coreType: CoreType?
     let percentage: Double
@@ -1187,14 +1187,14 @@ struct ThreadUsage: Identifiable {
   }
 }
 
-struct ThreadUsageSnapshot {
+private struct ThreadUsageSnapshot {
   var threads: [ThreadUsage]
   let cpuPercentage: Double?
 
   var isBaseline: Bool { cpuPercentage == nil }
 }
 
-struct ThreadUsageSampler {
+private struct ThreadUsageSampler {
   private struct ThreadCPUTimes {
     let totalNanoseconds: UInt64
     let ticksByPerformanceLevel: [UInt64]
@@ -1319,7 +1319,7 @@ struct ThreadUsageSampler {
   }
 }
 
-struct StickyOrdering<Element: Identifiable> {
+private struct StickyOrdering<Element: Identifiable> {
   private var positions: [Element.ID: Int] = [:]
 
   mutating func arrange(
@@ -1349,7 +1349,7 @@ struct StickyOrdering<Element: Identifiable> {
 }
 
 @MainActor
-final class ProcessUsageState {
+private final class ProcessUsageState {
   private(set) var systemUsage: SystemUsage
   private(set) var snapshot: ProcessUsageSnapshot
 
@@ -1397,7 +1397,7 @@ final class ProcessUsageState {
 }
 
 @MainActor
-final class ThreadUsageState {
+private final class ThreadUsageState {
   let process: ProcessMetadata
   private(set) var snapshot: ThreadUsageSnapshot
 
@@ -1427,7 +1427,7 @@ final class ThreadUsageState {
   }
 }
 
-enum ANSIEscapeSequence {
+private enum ANSIEscapeSequence {
   enum Byte {
     static let escape: UInt8 = 0x1B
     static let controlSequenceIntroducer = UInt8(ascii: "[")
@@ -1492,7 +1492,7 @@ enum ANSIEscapeSequence {
   static let resetAttributes = "\u{1B}[0m"
 }
 
-enum TextEmphasis {
+private enum TextEmphasis {
   case normal
   case bold
   case underline
@@ -1500,12 +1500,12 @@ enum TextEmphasis {
   case inverse
 }
 
-enum TextAlignment {
+private enum TextAlignment {
   case leading
   case trailing
 }
 
-enum CharacterWidthModel {
+private enum CharacterWidthModel {
   case graphemeClusters
   case codePoints
 
@@ -1546,7 +1546,7 @@ enum CharacterWidthModel {
   }
 }
 
-extension String {
+private extension String {
   private enum Composition {
     case plainASCII
     case asciiWithEscapeSequences
@@ -1656,7 +1656,7 @@ extension String {
   }
 }
 
-struct AbbreviatedByteCountFormatStyle: FormatStyle {
+private struct AbbreviatedByteCountFormatStyle: FormatStyle {
   typealias FormatInput = Double
   typealias FormatOutput = String
 
@@ -1679,18 +1679,18 @@ struct AbbreviatedByteCountFormatStyle: FormatStyle {
   }
 }
 
-extension FormatStyle where Self == AbbreviatedByteCountFormatStyle {
+private extension FormatStyle where Self == AbbreviatedByteCountFormatStyle {
   static var abbreviatedByteCount: AbbreviatedByteCountFormatStyle { AbbreviatedByteCountFormatStyle(isRate: false) }
   static var abbreviatedByteRate: AbbreviatedByteCountFormatStyle { AbbreviatedByteCountFormatStyle(isRate: true) }
 }
 
-struct TableColumn {
+private struct TableColumn {
   let title: String
   let fixedWidth: Int?
   let alignment: TextAlignment
 }
 
-protocol TableColumnSet: CaseIterable, Hashable {
+private protocol TableColumnSet: CaseIterable, Hashable {
   static var visibleColumns: [Self] { get }
 
   var title: String { get }
@@ -1698,7 +1698,7 @@ protocol TableColumnSet: CaseIterable, Hashable {
   var alignment: TextAlignment { get }
 }
 
-extension TableColumnSet {
+private extension TableColumnSet {
   static var visibleColumns: [Self] { Array(allCases) }
 
   static func tableColumns(titles: [Self: String] = [:]) -> [TableColumn] {
@@ -1712,7 +1712,7 @@ extension TableColumnSet {
   }
 }
 
-struct TextCell {
+private struct TextCell {
   private enum Content {
     case text(String, emphasis: TextEmphasis)
     case transferRates(TransferRates)
@@ -1816,7 +1816,7 @@ struct TextCell {
   }
 }
 
-enum ProcessColumn: String, TableColumnSet {
+private enum ProcessColumn: String, TableColumnSet {
   case pid
   case name
   case cpu
@@ -1910,7 +1910,7 @@ enum ProcessColumn: String, TableColumnSet {
   }
 }
 
-enum ThreadColumn: TableColumnSet {
+private enum ThreadColumn: TableColumnSet {
   case identifier
   case name
   case core
@@ -1979,7 +1979,7 @@ enum ThreadColumn: TableColumnSet {
   }
 }
 
-struct Table {
+private struct Table {
   struct Row: Identifiable {
     enum ID: Hashable {
       case processOwner(ProcessOwner.ID)
@@ -2156,7 +2156,7 @@ struct Table {
   }
 }
 
-struct TableViewport {
+private struct TableViewport {
   enum Destination {
     case firstRow
     case lastRow
@@ -2250,7 +2250,7 @@ struct TableViewport {
   }
 }
 
-enum SummaryRenderer {
+private enum SummaryRenderer {
   private struct Field {
     let value: String
     let valueWidth: Int
@@ -2413,7 +2413,7 @@ enum SummaryRenderer {
   }
 }
 
-enum FrameRenderer {
+private enum FrameRenderer {
   struct Layout {
     let size: TerminalSession.Size
     let characterWidthModel: CharacterWidthModel
@@ -2555,7 +2555,7 @@ enum FrameRenderer {
 }
 
 @MainActor
-final class TerminalSession {
+private final class TerminalSession {
   enum Error: Swift.Error, LocalizedError {
     case notInteractive
     case failedToReadAttributes(underlyingError: Errno)
@@ -2720,7 +2720,7 @@ final class TerminalSession {
   }
 }
 
-enum KeyboardCommand: Equatable {
+private enum KeyboardCommand: Equatable {
   case navigate(to: TableViewport.Destination)
   case openSelection
   case goBack
@@ -2862,7 +2862,7 @@ enum KeyboardCommand: Equatable {
   }
 }
 
-enum Screen {
+private enum Screen {
   case processOwners
   case processTree(owner: ProcessOwner)
   case processThreads(ThreadUsageState)
@@ -2912,7 +2912,7 @@ enum Screen {
 }
 
 @MainActor
-final class AppController {
+private final class AppController {
   private enum Event {
     case redraw
     case suspend
@@ -3210,7 +3210,7 @@ final class AppController {
   }
 }
 
-struct CommandLineOptions: ParsableCommandLineOptions {
+private struct CommandLineOptions: ParsableCommandLineOptions {
   struct NameFilter {
     let text: String
     private let normalizedText: String

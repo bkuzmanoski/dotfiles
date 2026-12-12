@@ -4,12 +4,12 @@ import AVFAudio
 import AppKit
 import Synchronization
 
-enum Configuration {
+private enum Configuration {
   static let subsystem = "industries.britown.ClickSoundEffects"
   static let soundFileDirectoryPath = "~/.dotfiles/utils/assets"
 }
 
-enum SoundEffect: UInt8, CaseIterable, CustomStringConvertible, Sendable {
+private enum SoundEffect: UInt8, CaseIterable, CustomStringConvertible, Sendable {
   case leftClickDown
   case leftClickUp
   case rightClickDown
@@ -1031,7 +1031,7 @@ private struct CooldownTracker {
   }
 }
 
-final class SoundEffectManager: @unchecked Sendable {
+private final class SoundEffectManager: @unchecked Sendable {
   struct DiagnosticState: Sendable {
     let outputDeviceName: String?
     let sampleRate: Double?
@@ -1669,7 +1669,7 @@ final class SoundEffectManager: @unchecked Sendable {
 }
 
 @MainActor
-final class ClickMonitor {
+private final class ClickMonitor {
   private(set) var isEnabled = true
   private(set) var isSuspended = true
 
@@ -1765,7 +1765,7 @@ final class ClickMonitor {
 }
 
 @MainActor
-final class AppDelegate: NSObject, AgentDelegate {
+private final class AppDelegate: NSObject, AgentDelegate {
   private var clickMonitor: ClickMonitor?
   private var defaultAudioDeviceObserver: DefaultAudioDeviceObserver?
 
@@ -1810,7 +1810,7 @@ final class AppDelegate: NSObject, AgentDelegate {
   }
 }
 
-enum IPCCommand: String, AgentIPCCommand {
+private enum IPCCommand: String, AgentIPCCommand {
   case toggle
   case printLog = "print-log"
   case quit

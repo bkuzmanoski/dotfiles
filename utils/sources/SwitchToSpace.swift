@@ -2,13 +2,13 @@
 
 import AppKit
 
-enum Configuration {
+private enum Configuration {
   static let subsystem = "industries.britown.SwitchToSpace"
   static let spaceChangeTimeout: Duration = .seconds(2)
   static let spaceChangePollInterval: Duration = .milliseconds(10)
 }
 
-enum ScrollDirection {
+private enum ScrollDirection {
   case natural
   case classic
 
@@ -24,7 +24,7 @@ enum ScrollDirection {
   }
 }
 
-struct IOFixedPoint: RawRepresentable {
+private struct IOFixedPoint: RawRepresentable {
   static let leastNonzeroMagnitude = IOFixedPoint(rawValue: 1)
   static let min = IOFixedPoint(rawValue: .min)
   static let max = IOFixedPoint(rawValue: .max)
@@ -48,7 +48,7 @@ struct IOFixedPoint: RawRepresentable {
   }
 }
 
-struct DockSwipeEvent {
+private struct DockSwipeEvent {
   private static let size = 0x44
   private static let sizeWithVelocity = 0x60
   private static let cgEventDataKey: UInt16 = 0x106d
@@ -125,7 +125,7 @@ struct DockSwipeEvent {
 }
 
 @MainActor
-final class SpaceSwitcher {
+private final class SpaceSwitcher {
   enum Direction {
     case left
     case right
@@ -345,7 +345,7 @@ final class SpaceSwitcher {
 }
 
 @MainActor
-final class AppDelegate: NSObject, AgentDelegate {
+private final class AppDelegate: NSObject, AgentDelegate {
   private var spaceSwitcher: SpaceSwitcher?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -372,7 +372,7 @@ final class AppDelegate: NSObject, AgentDelegate {
   }
 }
 
-enum IPCCommand: AgentIPCCommand {
+private enum IPCCommand: AgentIPCCommand {
   case left
   case right
   case space(Int)
