@@ -1,4 +1,4 @@
-// Shared: Accessibility Agent CGEvent CGEventFlags EventTap Log
+// Shared: Accessibility Agent CGEvent EventTap Log
 
 import AppKit
 
