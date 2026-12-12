@@ -293,7 +293,7 @@ final class MenuBarAgentOverflowMonitor: Sendable {
 
       while !Task.isCancelled {
         let startedAt = ContinuousClock.now
-        let streamError: (any Error)?
+        let streamError: any Error?
 
         do {
           let stream = try Self.startStream()
@@ -421,7 +421,7 @@ final class MenuBarAgentOverflowMonitor: Sendable {
 
     do {
       for try await line in standardErrorLines where !line.isEmpty {
-        Log.error("MenuBarAgent log stream stderr: \(line)")
+        Log.error("MenuBarAgent log stream error: \(line)")
       }
     } catch {
       // Stream teardown or cancellation ends stderr reading; stdout reports any stream error.

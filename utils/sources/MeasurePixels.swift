@@ -516,7 +516,7 @@ final class MeasurementView: NSView {
     }
   }
 
-  weak var delegate: (any MeasurementViewDelegate)?
+  weak var delegate: any MeasurementViewDelegate?
 
   var measurements: [Measurement] = [] {
     didSet {

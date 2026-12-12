@@ -1,4 +1,4 @@
-// Shared: Agent AudioDevice Log
+// Shared: Agent AudioDevice DefaultAudioDeviceObserver Log
 
 import AppKit
 
@@ -27,26 +27,29 @@ final class ApplicationManager {
   private var defaultOutputDeviceName: String?
   private var isTargetDeviceDefaultOutput = false
   private var pendingAction: PendingAction?
-  private var monitoringTask: Task<Void, Never>?
+  private var defaultAudioDeviceObserver: DefaultAudioDeviceObserver?
 
   private var isApplicationRunning: Bool {
     !NSRunningApplication.runningApplications(withBundleIdentifier: Configuration.applicationBundleIdentifier).isEmpty
   }
 
-  init(defaultOutputDeviceUpdates: AsyncStream<AudioDevice?>) {
-    self.monitoringTask = Task { [weak self] in
-      for await defaultOutputDevice in defaultOutputDeviceUpdates {
-        guard let self else {
-          break
-        }
-
-        handleDefaultOutputDeviceChange(defaultOutputDevice)
+  init() {
+    self.defaultAudioDeviceObserver = DefaultAudioDeviceObserver(
+      kind: .output,
+      onServiceRestart: {
+        Log.info("Core Audio service restarted. Resetting default output device observation.")
+      },
+      onFailure: { [weak self] in
+        self?.defaultOutputDevice = nil
+        self?.defaultOutputDeviceName = nil
+      },
+      onChange: { [weak self] defaultOutputDevice in
+        try self?.handleDefaultOutputDeviceChange(defaultOutputDevice)
       }
-    }
+    )
   }
 
   deinit {
-    monitoringTask?.cancel()
     pendingAction?.task.cancel()
   }
 
@@ -63,21 +66,10 @@ final class ApplicationManager {
     )
   }
 
-  private func handleDefaultOutputDeviceChange(_ defaultOutputDevice: AudioDevice?) {
+  private func handleDefaultOutputDeviceChange(_ defaultOutputDevice: AudioDevice?) throws(AudioDevice.Error) {
+    let defaultOutputDeviceName = try defaultOutputDevice?.name
+
     self.defaultOutputDevice = defaultOutputDevice
-
-    let defaultOutputDeviceName: String?
-
-    do {
-      defaultOutputDeviceName = try defaultOutputDevice?.name
-    } catch {
-      Log.error(error.localizedDescription)
-
-      self.defaultOutputDeviceName = nil
-
-      return
-    }
-
     self.defaultOutputDeviceName = defaultOutputDeviceName
 
     let isTargetDeviceDefaultOutput =
@@ -174,14 +166,7 @@ final class AppDelegate: NSObject, AgentDelegate {
   private var applicationManager: ApplicationManager?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
-    do {
-      self.applicationManager = ApplicationManager(
-        defaultOutputDeviceUpdates: try AudioDevice.defaultDeviceUpdates(for: .output)
-      )
-    } catch {
-      Log.error(error.localizedDescription)
-      exit(EXIT_FAILURE)
-    }
+    self.applicationManager = ApplicationManager()
   }
 
   func applicationWillTerminate(_ notification: Notification) {
