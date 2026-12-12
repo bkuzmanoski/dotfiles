@@ -476,6 +476,7 @@ add_spotlight_exclusions \
   "${HOME}/.cache" \
   "${HOME}/.cargo" \
   "${HOME}/.claude" \
+  "${HOME}/.codex" \
   "${HOME}/.colima" \
   "${HOME}/.gemini" \
   "${HOME}/.lmstudio" \
@@ -487,10 +488,11 @@ add_spotlight_exclusions \
   "${HOME}/Library/Application Support/antigravity" \
   "${HOME}/Library/Application Support/Claude" \
   "${HOME}/Library/Application Support/Code" \
+  "${HOME}/Library/Application Support/Codex" \
   "${HOME}/Library/Application Support/Google" \
   "${HOME}/Library/Caches" \
   "${HOME}/Library/Developer" \
-  "${HOME}/Library/Pictures"
+  "${HOME}/Pictures"
 
 defaults_write "${HOME}/Library/Group Containers/group.com.apple.notes/Library/Preferences/group.com.apple.notes.plist" kICSettingsNoteDateHeadersTypeKey -integer 1 # Disable group notes by date
 
