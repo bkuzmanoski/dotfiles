@@ -975,6 +975,7 @@ private final class HALOutputUnit {
           context.control.pointee.playbackTriggerQueue.reset()
           return []
         }
+
         let unstartedTriggers = context.renderState.pointee.drainUnstartedVoices()
         let queuedTriggers = context.control.pointee.playbackTriggerQueue.drainAll()
 
