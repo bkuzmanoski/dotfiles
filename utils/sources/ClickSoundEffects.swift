@@ -1012,6 +1012,7 @@ private final class HALOutputUnit {
     }
 
     self.lifecycleState = .disposed
+
     Self.deallocateRenderContext(renderContext)
 
     return (true, pendingTriggers)
