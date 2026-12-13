@@ -1133,7 +1133,7 @@ private struct CooldownTracker {
   }
 }
 
-// Confines all mutable audio state to `playbackQueue`; queue entry points and lifecycle mutators assert
+// Confines all mutable audio state to `playbackQueue`; queue entry points and teardowns assert
 // `dispatchPrecondition(condition: .onQueue(playbackQueue))`.
 private final class SoundEffectManager: @unchecked Sendable {
   struct DiagnosticState: Sendable {
