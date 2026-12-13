@@ -463,6 +463,8 @@ private struct PlaybackTriggerQueue: ~Copyable {
 
 // Concurrently shared lock-free control state with exclusively nonmutating operations.
 private struct RenderControl: ~Copyable {
+  // Match the voice capacity so a single render drain cannot enqueue more triggers than can survive without evicting
+  // earlier unplayed voices.
   let playbackTriggerQueue = PlaybackTriggerQueue(capacity: RenderThreadState.voiceCapacity)
 
   private let targetGain: Atomic<Float>
@@ -1131,6 +1133,8 @@ private struct CooldownTracker {
   }
 }
 
+// Confines all mutable audio state to `playbackQueue`; queue entry points and lifecycle mutators assert
+// `dispatchPrecondition(condition: .onQueue(playbackQueue))`.
 private final class SoundEffectManager: @unchecked Sendable {
   struct DiagnosticState: Sendable {
     let outputDeviceName: String?
@@ -1538,6 +1542,8 @@ private final class SoundEffectManager: @unchecked Sendable {
     sampleRate: Double,
     requiredFramesPerSlice: UInt32? = nil
   ) throws {
+    dispatchPrecondition(condition: .onQueue(playbackQueue))
+
     reapOrphanedOutputUnits()
 
     let resampledBuffers = try sourceBuffers.map { try $0.resampled(to: sampleRate) }
@@ -1702,6 +1708,8 @@ private final class SoundEffectManager: @unchecked Sendable {
 
   @discardableResult
   private func disposeOutputUnit(preservingPendingTriggers: Bool = false) -> [PlaybackTrigger] {
+    dispatchPrecondition(condition: .onQueue(playbackQueue))
+
     idleStopTimer.cancel()
 
     guard let outputUnit else {
@@ -1736,6 +1744,8 @@ private final class SoundEffectManager: @unchecked Sendable {
   }
 
   private func reapOrphanedOutputUnits(abandonPersistentFailures: Bool = false) {
+    dispatchPrecondition(condition: .onQueue(playbackQueue))
+
     var remaining: [OrphanedOutputUnit] = []
 
     for var orphan in orphanedOutputUnits {
@@ -1761,6 +1771,8 @@ private final class SoundEffectManager: @unchecked Sendable {
   }
 
   private func teardownOutputDevice() {
+    dispatchPrecondition(condition: .onQueue(playbackQueue))
+
     cancelDevicePropertyObservations()
     disposeOutputUnit()
 
@@ -1771,13 +1783,14 @@ private final class SoundEffectManager: @unchecked Sendable {
 }
 
 @MainActor
-private final class ClickMonitor {
+private final class ClickSoundController {
   private(set) var isEnabled = true
   private(set) var isSuspended = true
 
   private let startDate = Date.now
   private let soundEffectManager: SoundEffectManager
   private let eventTap: EventTap
+  private var defaultAudioDeviceObserver: DefaultAudioDeviceObserver?
 
   init(soundEffectManager: SoundEffectManager) throws {
     self.soundEffectManager = soundEffectManager
@@ -1791,25 +1804,25 @@ private final class ClickMonitor {
     }
 
     updateEventTapState()
+
+    self.defaultAudioDeviceObserver = DefaultAudioDeviceObserver(
+      kind: .systemOutput,
+      onServiceRestart: { [weak self] in
+        self?.handleAudioServiceRestart()
+      },
+      onFailure: { [weak self] in
+        self?.setOutputDevice(nil)
+      },
+      onChange: { [weak self] device in
+        let outputDevice = try device.flatMap { try $0.transportType.isBluetooth ? nil : $0 }
+        self?.setOutputDevice(outputDevice)
+      }
+    )
   }
 
   func toggleEnabled() {
     self.isEnabled.toggle()
     updateEventTapState()
-  }
-
-  func setOutputDevice(_ device: AudioDevice?) {
-    self.isSuspended = (device == nil)
-
-    updateEventTapState()
-    soundEffectManager.setOutputDevice(device)
-  }
-
-  func handleAudioServiceRestart() {
-    self.isSuspended = true
-
-    updateEventTapState()
-    soundEffectManager.handleAudioServiceRestart()
   }
 
   func logDiagnosticReport() {
@@ -1830,6 +1843,20 @@ private final class ClickMonitor {
         Alert gain: \(soundEffectManagerState.alertGain.formatted(.number.precision(.fractionLength(3))))
       """
     )
+  }
+
+  private func setOutputDevice(_ device: AudioDevice?) {
+    self.isSuspended = (device == nil)
+
+    updateEventTapState()
+    soundEffectManager.setOutputDevice(device)
+  }
+
+  private func handleAudioServiceRestart() {
+    self.isSuspended = true
+
+    updateEventTapState()
+    soundEffectManager.handleAudioServiceRestart()
   }
 
   private func updateEventTapState() {
@@ -1869,30 +1896,15 @@ private final class ClickMonitor {
 
 @MainActor
 private final class AppDelegate: NSObject, AgentDelegate {
-  private var clickMonitor: ClickMonitor?
-  private var defaultAudioDeviceObserver: DefaultAudioDeviceObserver?
+  private var clickSoundController: ClickSoundController?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     do {
       let soundEffectManager = try SoundEffectManager(
         soundFileDirectoryURL: URL(filePath: Configuration.soundFileDirectoryPath, directoryHint: .isDirectory)
       )
-      let clickMonitor = try ClickMonitor(soundEffectManager: soundEffectManager)
 
-      self.clickMonitor = clickMonitor
-      self.defaultAudioDeviceObserver = DefaultAudioDeviceObserver(
-        kind: .systemOutput,
-        onServiceRestart: { [weak self] in
-          self?.clickMonitor?.handleAudioServiceRestart()
-        },
-        onFailure: { [weak self] in
-          self?.clickMonitor?.setOutputDevice(nil)
-        },
-        onChange: { [weak self] device in
-          let outputDevice = try device.flatMap { try $0.transportType.isBluetooth ? nil : $0 }
-          self?.clickMonitor?.setOutputDevice(outputDevice)
-        }
-      )
+      self.clickSoundController = try ClickSoundController(soundEffectManager: soundEffectManager)
     } catch {
       Log.error(error.localizedDescription)
       exit(EXIT_FAILURE)
@@ -1900,14 +1912,13 @@ private final class AppDelegate: NSObject, AgentDelegate {
   }
 
   func applicationWillTerminate(_ notification: Notification) {
-    self.defaultAudioDeviceObserver = nil
-    self.clickMonitor = nil
+    self.clickSoundController = nil
   }
 
   func handleIPCCommand(_ ipcCommand: IPCCommand) {
     switch ipcCommand {
-    case .toggle: clickMonitor?.toggleEnabled()
-    case .printLog: clickMonitor?.logDiagnosticReport()
+    case .toggle: clickSoundController?.toggleEnabled()
+    case .printLog: clickSoundController?.logDiagnosticReport()
     case .quit: NSApplication.shared.terminate(nil)
     }
   }
