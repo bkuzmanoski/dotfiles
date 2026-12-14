@@ -2,9 +2,9 @@
 
 readonly SCRIPT_DIR="${0:A:h}"
 
-# =============================================================================
+# ======================================================================================================================
 # Utility functions
-# =============================================================================
+# ======================================================================================================================
 
 function log() {
   case "$1" in
@@ -200,9 +200,9 @@ function install_sudoers_rule() {
   fi
 }
 
-# =============================================================================
+# ======================================================================================================================
 # macOS configuration helpers
-# =============================================================================
+# ======================================================================================================================
 
 function disable_true_tone() {
   local console_user
@@ -275,7 +275,7 @@ function add_spotlight_exclusions() {
   local -i changed=0
 
   for exclusion in "$@"; do
-    mkdir -p "${exclusion}" # Create the directory if needed, since System Settings only allows existing directories to be excluded
+    mkdir -p "${exclusion}"
 
     if jq -e --arg path "${exclusion}" 'index($path)' <<<"${exclusions_json}" >/dev/null; then
       log --info "Spotlight exclusion already exists: ${exclusion}"
@@ -350,9 +350,9 @@ function set_wallpaper() {
   fi
 }
 
-# =============================================================================
+# ======================================================================================================================
 # Install apps and packages
-# =============================================================================
+# ======================================================================================================================
 
 if ! command -v brew >/dev/null; then
   log --info "Installing Homebrew..."
@@ -394,9 +394,9 @@ if ! buildup; then
   log --error "Package build failed"
 fi
 
-# =============================================================================
+# ======================================================================================================================
 # Link dotfiles
-# =============================================================================
+# ======================================================================================================================
 
 readonly -A settings_paths=(
   ["bat"]="${HOME}/.config/bat"
@@ -429,9 +429,9 @@ for settings_path in ${(@k)settings_paths}; do
   fi
 done
 
-# =============================================================================
+# ======================================================================================================================
 # Set up shell environment and CLI tools
-# =============================================================================
+# ======================================================================================================================
 
 # Hide "Last login" message in terminal
 log --info "Creating ~/.hushlogin"
@@ -455,9 +455,9 @@ if ! bat cache --build >/dev/null; then
   log --error "Failed to build bat cache"
 fi
 
-# =============================================================================
+# ======================================================================================================================
 # Write system defaults
-# =============================================================================
+# ======================================================================================================================
 
 log --info "Setting macOS defaults..."
 
@@ -469,9 +469,8 @@ defaults_write --sudo /Library/Preferences/com.apple.SoftwareUpdate Automaticall
 
 disable_true_tone
 disable_builtin_display_auto_brightness
-sudo killall corebrightnessd 2>/dev/null || true # Restart corebrightnessd to reload CoreBrightness preferences
+sudo killall corebrightnessd 2>/dev/null || true
 
-# Exclude caches, toolchains, development projects, etc. from Spotlight indexing
 add_spotlight_exclusions \
   "${HOME}/.cache" \
   "${HOME}/.cargo" \
@@ -649,9 +648,9 @@ EOF
 
 set_wallpaper "${SCRIPT_DIR}/wallpapers/Solid Gray Dynamic.heic"
 
-# =============================================================================
+# ======================================================================================================================
 # Write app defaults
-# =============================================================================
+# ======================================================================================================================
 
 log --info "Setting app defaults..."
 
@@ -872,9 +871,9 @@ defaults_write_json_data pl.maketheweb.cleanshotx LAVAtakeArea '{"carbonKey":19,
 defaults_write_json_data pl.maketheweb.cleanshotx LAVAtakeFullscreen '{"carbonKey":18,"carbonModifiers":768}'    # Set "Capture Fullscreen" shortcut to ⇧⌘1
 defaults_write_json_data pl.maketheweb.cleanshotx LAVAtakeOCR '{"carbonKey":21,"carbonModifiers":768}'           # Set "Capture Text" shortcut to ⇧⌘4
 
-# =============================================================================
+# ======================================================================================================================
 # Finalization
-# =============================================================================
+# ======================================================================================================================
 
 log --info "Setup completed"
 print "\nRestart your computer for all changes to take effect."
