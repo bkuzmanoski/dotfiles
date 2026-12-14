@@ -155,6 +155,99 @@ function apply_json_values() {
   fi
 }
 
+function set_toml_value() {
+  local target_file="$1"
+  local section="$2"
+  local key="$3"
+  local value="$4"
+
+  log --info "Setting TOML value: ${target_file} [${section}] ${key} = ${value}"
+  mkdir -p "$(dirname "${target_file}")"
+  touch "${target_file}"
+
+  if awk -v section="${section}" -v key="${key}" -v value="${value}" '
+    function flush_blanks() {
+      for (; blank_count > 0; blank_count--) {
+        print ""
+      }
+    }
+
+    BEGIN { line = key " = " value }
+
+    {
+      stripped = $0
+
+      gsub(/[[:space:]]/, "", stripped)
+
+      if (stripped ~ /^\[/) {
+        if (in_section && !done) {
+          print line
+          done = 1
+        }
+
+        flush_blanks()
+
+        in_section = (stripped == "[" section "]")
+
+        if (in_section) {
+          found = 1
+        }
+
+        print
+
+        next
+      }
+
+      if (in_section && !done) {
+        if (stripped == "") {
+          blank_count++
+          next
+        }
+
+        current_key = $0
+
+        sub(/=.*/, "", current_key)
+        gsub(/[[:space:]]/, "", current_key)
+
+        if (current_key == key) {
+          flush_blanks()
+          print line
+
+          done = 1
+
+          next
+        }
+      }
+
+      flush_blanks()
+      print
+    }
+
+    END {
+      if (in_section && !done) {
+        print line
+      }
+
+      flush_blanks()
+
+      if (!found) {
+        if (NR > 0) {
+          print ""
+        }
+
+        print "[" section "]"
+        print line
+      }
+    }
+  ' "${target_file}" >"${target_file}.tmp"; then
+    cat "${target_file}.tmp" >"${target_file}"
+    rm -f "${target_file}.tmp"
+  else
+    log --error "Failed to set TOML value, skipping: ${target_file}"
+    rm -f "${target_file}.tmp"
+  fi
+}
+
 function write_file() {
   local target_file="$1"
   local content
@@ -794,6 +887,18 @@ if initialize_app com.google.Chrome "${HOME}/Library/Application Support/Google/
   apply_json_values "${HOME}/Library/Application Support/Google/Chrome/Default/Preferences" '{"glic": {"pinned_to_tabstrip": false}}'                   # Turn off "Show Gemini at the top of the browser"
 fi
 
+quit_app com.google.GeminiMacOS
+defaults_write com.google.GeminiMacOS dockPinningPromptPermanentlyDismissed -bool true
+defaults_write com.google.GeminiMacOS.shareddata com.google.Gemini.appshotShortcutMode -string "none"
+defaults_write com.google.GeminiMacOS.shareddata com.google.Gemini.fullChatShortcutMode -string "none"
+defaults_write com.google.GeminiMacOS.shareddata com.google.Gemini.miniChatShortcutMode -string "none"
+defaults_write com.google.GeminiMacOS.shareddata com.google.Gemini.screenshotFullChatShortcutMode -string "none"
+defaults_write com.google.GeminiMacOS.shareddata com.google.Gemini.streamToCursorHoldShortcutMode -string "none"
+defaults_write com.google.GeminiMacOS.shareddata com.google.Gemini.streamToCursorStartStopShortcutMode -string "none"
+defaults_write com.google.GeminiMacOS.shareddata loginItemEnabled -bool false
+defaults_write com.google.GeminiMacOS.shareddata statusBar_showInMenuBar -bool false
+defaults_write com.google.GeminiMacOS.shareddata updater.autoUpdateEnabled -bool false
+
 defaults_write com.kamranahmed.tinyhand interactKey -string "off"
 defaults_write com.kamranahmed.tinyhand loginItemSetUp -bool true
 defaults_write com.kamranahmed.tinyhand shortcut.toggle -dict display -string "⌃⌥⇧⌘H" keyCode -int 4 modifiers -int 6912
@@ -821,6 +926,9 @@ utiluti type set public.json com.microsoft.VSCode
 utiluti type set public.mpeg-2-transport-stream com.microsoft.VSCode
 utiluti type set public.svg-image com.google.Chrome
 utiluti type set public.yaml com.microsoft.VSCode
+
+quit_app com.openai.codex
+set_toml_value "${HOME}/.codex/config.toml" desktop mac-menu-bar-enabled false
 
 defaults_write com.peetzweg.opensidecar.mac lowlatency -bool false
 
