@@ -1,5 +1,8 @@
+.local/
 hammerspoon/Spoons/
 utils/bin/
 zsh/plugins/
 compile_commands.json
 .DS_Store
+*.local
+*.local.*
