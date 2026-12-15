@@ -1,4 +1,5 @@
-// Shared: Accessibility Agent Comparable FileWatcher Log ProcessLineStream RunningProcess SkyLightFramework Spaces
+// Shared: Accessibility Agent Comparable FileWatcher Log PrivateFramework ProcessLineStream RunningProcess
+// Shared: SkyLightFramework Spaces
 
 import AppKit
 import System
@@ -22,6 +23,147 @@ private extension NSScreen {
   }
 }
 
+private struct MenuBarClientCoreFramework {
+  enum Error: Swift.Error, LocalizedError {
+    case failedToInstantiate(className: String)
+
+    var errorDescription: String? {
+      switch self {
+      case .failedToInstantiate(let className):
+        "Failed to instantiate \(className)."
+      }
+    }
+  }
+
+  @MainActor
+  final class AssessmentModeAssertion {
+    private var underlyingAssertion: AnyObject?
+    private let invalidateSelector: Selector
+    private let invalidateImplementation: InvalidateIMP
+
+    fileprivate init(
+      underlyingAssertion: AnyObject,
+      invalidateSelector: Selector,
+      invalidateImplementation: InvalidateIMP
+    ) {
+      self.underlyingAssertion = underlyingAssertion
+      self.invalidateSelector = invalidateSelector
+      self.invalidateImplementation = invalidateImplementation
+    }
+
+    isolated deinit {
+      invalidate()
+    }
+
+    func invalidate() {
+      guard let underlyingAssertion else {
+        return
+      }
+
+      self.underlyingAssertion = nil
+
+      invalidateImplementation(underlyingAssertion, invalidateSelector)
+    }
+  }
+
+  fileprivate typealias InvalidateIMP = @Sendable @convention(c) (AnyObject, Selector) -> Void
+
+  private typealias AllocIMP = @Sendable @convention(c) (AnyClass, Selector) -> Unmanaged<AnyObject>?
+  private typealias InitIMP = @Sendable @convention(c) (Unmanaged<AnyObject>, Selector) -> Unmanaged<AnyObject>?
+  private typealias ActivateIMP =
+    @Sendable @convention(c) (
+      AnyObject,
+      Selector,
+      AnyObject,
+      @escaping @Sendable @convention(block) (NSError?) -> Void
+    ) -> Void
+
+  private static let configurationClassName = "MBAssessmentModeConfiguration"
+  private static let assertionClassName = "MBAssessmentModeAssertion"
+
+  private let configurationClass: AnyClass
+  private let configurationAlloc: (selector: Selector, implementation: AllocIMP)
+  private let configurationInitUnrestricted: (selector: Selector, implementation: InitIMP)
+  private let assertionClass: AnyClass
+  private let assertionAlloc: (selector: Selector, implementation: AllocIMP)
+  private let assertionInit: (selector: Selector, implementation: InitIMP)
+  private let assertionActivate: (selector: Selector, implementation: ActivateIMP)
+  private let assertionInvalidate: (selector: Selector, implementation: InvalidateIMP)
+
+  init() throws(PrivateFramework.Error) {
+    let framework = try PrivateFramework(named: "MenuBarClientCore")
+    let configurationClass: AnyClass = try framework.objcClass(named: Self.configurationClassName)
+    let assertionClass: AnyClass = try framework.objcClass(named: Self.assertionClassName)
+
+    self.configurationClass = configurationClass
+    self.configurationAlloc = try framework.classMethod(named: "alloc", on: configurationClass)
+    self.configurationInitUnrestricted = try framework.instanceMethod(
+      named: "initWithUnrestrictedMenuBarItems",
+      on: configurationClass
+    )
+    self.assertionClass = assertionClass
+    self.assertionAlloc = try framework.classMethod(named: "alloc", on: assertionClass)
+    self.assertionInit = try framework.instanceMethod(named: "init", on: assertionClass)
+    self.assertionActivate = try framework.instanceMethod(
+      named: "activateWithConfiguration:completionHandler:",
+      on: assertionClass
+    )
+    self.assertionInvalidate = try framework.instanceMethod(named: "invalidate", on: assertionClass)
+  }
+
+  @MainActor
+  func activateUnrestrictedAssessmentMode() async throws -> AssessmentModeAssertion {
+    try Task.checkCancellation()
+
+    guard
+      let allocatedConfiguration = configurationAlloc.implementation(configurationClass, configurationAlloc.selector),
+      let configuration = configurationInitUnrestricted.implementation(
+        allocatedConfiguration,
+        configurationInitUnrestricted.selector
+      )?.takeRetainedValue()
+    else {
+      throw Error.failedToInstantiate(className: Self.configurationClassName)
+    }
+
+    guard
+      let allocatedAssertion = assertionAlloc.implementation(assertionClass, assertionAlloc.selector),
+      let underlyingAssertion = assertionInit.implementation(
+        allocatedAssertion,
+        assertionInit.selector
+      )?.takeRetainedValue()
+    else {
+      throw Error.failedToInstantiate(className: Self.assertionClassName)
+    }
+
+    do {
+      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Swift.Error>) in
+        assertionActivate.implementation(underlyingAssertion, assertionActivate.selector, configuration) { error in
+          if let error {
+            continuation.resume(throwing: error)
+          } else {
+            continuation.resume()
+          }
+        }
+      }
+    } catch {
+      try Task.checkCancellation()
+      throw error
+    }
+
+    let assertion = AssessmentModeAssertion(
+      underlyingAssertion: underlyingAssertion,
+      invalidateSelector: assertionInvalidate.selector,
+      invalidateImplementation: assertionInvalidate.implementation
+    )
+
+    // If cancelled while activation was in flight, throwing here drops `assertion` so its `isolated deinit`
+    // invalidates the newly activated underlying assertion on the main actor.
+    try Task.checkCancellation()
+
+    return assertion
+  }
+}
+
 private enum MenuBarAgentPositionStore {
   enum Error: Swift.Error, LocalizedError {
     case permissionDenied(path: String)
@@ -38,25 +180,6 @@ private enum MenuBarAgentPositionStore {
     }
   }
 
-  enum MenuBarItem: Hashable {
-    case module(String)
-    case statusItem(autosaveName: String)
-
-    static let privacyIndicator = Self.module("AudioVideoModule")
-
-    private static let statusItemOwner = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
-
-    // Key format in MenuBarAgent's `TrailingItemPreferredPositions` table: `module:<name>` for built-in system modules,
-    // and `status:<owner>::<autosaveName>` for AppKit `NSStatusItem`s (where `<owner>` is the bundle identifier, or the
-    // process name for unbundled executables).
-    fileprivate var positionKey: String {
-      switch self {
-      case .module(let name): "module:\(name)"
-      case .statusItem(let autosaveName): "status:\(Self.statusItemOwner)::\(autosaveName)"
-      }
-    }
-  }
-
   enum PositionUpdateResult {
     case unchanged
     case updated
@@ -64,6 +187,13 @@ private enum MenuBarAgentPositionStore {
     case failed
   }
 
+  private enum PositionsTableReadResult {
+    case table([String: Any])
+    case missing
+    case unreadable
+  }
+
+  private static let statusItemOwner = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
   private static let preferencesURL = URL.homeDirectory.appending(
     path: "Library/Group Containers/com.apple.MenuBar/Library/Preferences/com.apple.MenuBar.plist"
   )
@@ -76,7 +206,8 @@ private enum MenuBarAgentPositionStore {
       try FileDescriptor.open(FilePath(preferencesPath), .readOnly).close()
 
     } catch Errno.noSuchFileOrDirectory {
-      // MenuBarAgent may not have written the file yet; `position(of:)` handles its absence gracefully.
+      // MenuBarAgent may not have written the file yet; `position(ofStatusItemWithAutosaveName:)` handles its absence
+      // gracefully.
       return
 
     } catch Errno.notPermitted, Errno.permissionDenied {
@@ -87,47 +218,32 @@ private enum MenuBarAgentPositionStore {
     }
   }
 
-  static func position(of item: MenuBarItem) -> Double? {
-    return positionsTable()?[item.positionKey] as? Double
+  static func position(ofStatusItemWithAutosaveName autosaveName: String) -> Double? {
+    return positionsTable()?[positionKey(forAutosaveName: autosaveName)] as? Double
   }
 
-  static func positions(of items: [MenuBarItem]) -> [MenuBarItem: Double] {
+  static func positions(ofStatusItemsWithAutosaveNames autosaveNames: [String]) -> [String: Double] {
     guard let table = positionsTable() else {
       return [:]
     }
 
     return Dictionary(
-      items.compactMap { item in
-        (table[item.positionKey] as? Double).map { (item, $0) }
+      autosaveNames.compactMap { autosaveName in
+        (table[positionKey(forAutosaveName: autosaveName)] as? Double).map { (autosaveName, $0) }
       },
       uniquingKeysWith: { first, _ in first }
     )
   }
 
-  static func isMenuBarItem(_ item: MenuBarItem, positionedLeftOf otherItem: MenuBarItem) -> Bool {
-    guard
-      let positions = positionsTable(),
-      let position = positions[item.positionKey] as? Double,
-      let otherPosition = positions[otherItem.positionKey] as? Double
-    else {
-      return false
-    }
-
-    return position > otherPosition
-  }
-
   static func setPositions(
-    of items: [MenuBarItem],
-    leftOf referenceItem: MenuBarItem,
-    replacingStatusItemsWithAutosaveNamePrefix prefix: String,
-    keepingRightOfReference itemsKeptRightOfReference: [MenuBarItem] = [],
+    ofStatusItemsWithAutosaveNames autosaveNames: [String],
+    leftOfStatusItemWithAutosaveName referenceAutosaveName: String,
+    replacingAutosaveNamePrefix prefix: String,
     maximumIncrement: Double
   ) -> PositionUpdateResult {
-    let keyPrefix = MenuBarItem.statusItem(autosaveName: prefix).positionKey
-
     precondition(
-      items.allSatisfy { $0.positionKey.hasPrefix(keyPrefix) },
-      "All items must match the replaced autosave name prefix."
+      autosaveNames.allSatisfy { $0.hasPrefix(prefix) },
+      "All autosave names must match the replaced prefix."
     )
 
     let domain = preferencesPath as CFString
@@ -135,6 +251,8 @@ private enum MenuBarAgentPositionStore {
     // Read through CFPreferences before writing so we merge against `cfprefsd`'s latest table rather than risking
     // clobbering unflushed writes from the plist file.
     CFPreferencesSynchronize(domain, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+
+    let referenceKey = positionKey(forAutosaveName: referenceAutosaveName)
 
     guard
       let table = CFPreferencesCopyValue(
@@ -144,58 +262,58 @@ private enum MenuBarAgentPositionStore {
         kCFPreferencesAnyHost
       ) as? [String: Any]
     else {
-      return position(of: referenceItem) == nil ? .missingReferencePosition : .failed
-    }
+      // `CFPreferencesCopyValue` returns `nil` for both a missing table and a `cfprefsd` failure; inspect the plist
+      // directly to tell a genuinely absent reference position apart from a read failure.
+      switch readPositionsTable() {
+      case .table(let fallbackTable):
+        return fallbackTable[referenceKey] is Double ? .failed : .missingReferencePosition
 
-    let referenceKey = referenceItem.positionKey
+      case .missing:
+        return .missingReferencePosition
+
+      case .unreadable:
+        return .failed
+      }
+    }
 
     guard let referencePosition = table[referenceKey] as? Double else {
       return .missingReferencePosition
     }
 
-    let driftedKeys =
-      itemsKeptRightOfReference
-      .map(\.positionKey)
-      .filter { key in
-        (table[key] as? Double).map { $0 >= referencePosition } ?? false
-      }
-
-    let neighborPositions = table.compactMap { key, value -> Double? in
-      guard
-        key != referenceKey,
-        !key.hasPrefix(keyPrefix),
-        !driftedKeys.contains(key),
-        let position = value as? Double
-      else {
-        return nil
-      }
-
-      return position
-    }
+    let keyPrefix = positionKey(forAutosaveName: prefix)
 
     // Positions are measured from the menu bar's right edge, so larger values lie further left.
-    let nearestLeftPosition = neighborPositions.filter { $0 > referencePosition }.min()
+    let nearestLeftPosition =
+      table
+      .compactMap { key, value -> Double? in
+        guard
+          key != referenceKey,
+          !key.hasPrefix(keyPrefix),
+          let position = value as? Double,
+          position > referencePosition
+        else {
+          return nil
+        }
+
+        return position
+      }
+      .min()
+
     let leftMaximumSpan = nearestLeftPosition.map { $0 - referencePosition } ?? .infinity
     // MenuBarAgent stores positions as 32-bit floats, so stay above float ULP resolution.
     let minimumFloatStep = Double(Float(referencePosition).ulp) * 4
-    let increment = positionIncrement(
-      maximumIncrement: maximumIncrement,
-      span: leftMaximumSpan,
-      itemCount: items.count,
-      minimumStep: minimumFloatStep
-    )
+    let increment = max(min(maximumIncrement, leftMaximumSpan / Double(autosaveNames.count + 1)), minimumFloatStep)
     let tolerance = min(positionTolerance, increment / 4)
     let currentPositions = table.filter { $0.key.hasPrefix(keyPrefix) }
     let newPositions = Dictionary(
-      uniqueKeysWithValues: items.enumerated().map { index, item in
-        (item.positionKey, referencePosition + Double(index + 1) * increment)
+      uniqueKeysWithValues: autosaveNames.enumerated().map { index, autosaveName in
+        (positionKey(forAutosaveName: autosaveName), referencePosition + Double(index + 1) * increment)
       }
     )
 
     // Positions round-trip through 32-bit floats, so an exact comparison would rewrite them on every check.
     let isUpToDate =
-      driftedKeys.isEmpty
-      && currentPositions.count == newPositions.count
+      currentPositions.count == newPositions.count
       && newPositions.allSatisfy { key, position in
         (currentPositions[key] as? Double).map { abs($0 - position) <= tolerance } ?? false
       }
@@ -204,28 +322,10 @@ private enum MenuBarAgentPositionStore {
       return .unchanged
     }
 
-    var repairedPositions: [String: Double] = [:]
-
-    if !driftedKeys.isEmpty {
-      let nearestRightPosition = neighborPositions.filter { $0 < referencePosition }.max()
-      let rightMaximumSpan = nearestRightPosition.map { referencePosition - $0 } ?? referencePosition
-      let rightIncrement = positionIncrement(
-        maximumIncrement: maximumIncrement,
-        span: rightMaximumSpan,
-        itemCount: driftedKeys.count,
-        minimumStep: minimumFloatStep
-      )
-
-      for (index, key) in driftedKeys.enumerated() {
-        repairedPositions[key] = referencePosition - Double(index + 1) * rightIncrement
-      }
-    }
-
     let newTable =
       table
       .filter { !$0.key.hasPrefix(keyPrefix) }
       .merging(newPositions) { $1 }
-      .merging(repairedPositions) { $1 }
 
     CFPreferencesSetValue(
       positionsKey as CFString,
@@ -242,28 +342,50 @@ private enum MenuBarAgentPositionStore {
     return try FileWatcher.changes(to: preferencesURL)
   }
 
-  private static func positionIncrement(
-    maximumIncrement: Double,
-    span: Double,
-    itemCount: Int,
-    minimumStep: Double
-  ) -> Double {
-    return max(min(maximumIncrement, span / Double(itemCount + 1)), minimumStep)
+  // Key format in MenuBarAgent's `TrailingItemPreferredPositions` table: `status:<owner>::<autosaveName>`, where
+  // `<owner>` is the bundle identifier, or the process name for unbundled executables.
+  private static func positionKey(forAutosaveName autosaveName: String) -> String {
+    return "status:\(statusItemOwner)::\(autosaveName)"
   }
 
   private static func positionsTable() -> [String: Any]? {
-    // Read from the file directly for read-only queries, as CFPreferences caches a domain as missing if MenuBarAgent
-    // hasn't written it yet.
-    guard
-      let preferences = try? PropertyListSerialization.propertyList(
-        from: Data(contentsOf: preferencesURL),
-        format: nil
-      ) as? [String: Any]
-    else {
+    guard case .table(let table) = readPositionsTable() else {
       return nil
     }
 
-    return preferences[positionsKey] as? [String: Any]
+    return table
+  }
+
+  private static func readPositionsTable() -> PositionsTableReadResult {
+    // Read from the file directly for read-only queries, as CFPreferences caches a domain as missing if MenuBarAgent
+    // hasn't written it yet.
+    let data: Data
+
+    do {
+      data = try Data(contentsOf: preferencesURL)
+
+    } catch CocoaError.fileReadNoSuchFile {
+      return .missing
+
+    } catch {
+      return .unreadable
+    }
+
+    guard
+      let preferences = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+    else {
+      return .unreadable
+    }
+
+    guard let value = preferences[positionsKey] else {
+      return .missing
+    }
+
+    guard let table = value as? [String: Any] else {
+      return .unreadable
+    }
+
+    return .table(table)
   }
 }
 
@@ -298,8 +420,8 @@ private final class MenuBarAgentOverflowMonitor: Sendable {
         do {
           let stream = try Self.startStream()
 
-          // `onCancel` terminates the child synchronously during shutdown; a cancel racing with `startStream()` is left
-          // to `terminateOrphanedLogProcesses()` on the next launch.
+          // `onCancel` terminates the child process synchronously during shutdown; a cancel racing with `startStream()`
+          // is left for `terminateOrphanedLogProcesses()` to clean up on the next launch.
           try await withTaskCancellationHandler {
             try Task.checkCancellation()
             try await Self.consume(stream) {
@@ -401,7 +523,8 @@ private final class MenuBarAgentOverflowMonitor: Sendable {
   private static func consume(_ stream: ProcessLineStream, onEvent: () -> Void) async throws {
     async let standardErrorCompletion: Void = logStandardError(of: stream)
 
-    // Declared after `async let` so cleanups run in reverse order, terminating the child before awaiting stderr EOF.
+    // Declared after `async let` so cleanups run in reverse order, terminating the child process before awaiting stderr
+    // EOF.
     defer {
       stream.terminate()
     }
@@ -447,21 +570,36 @@ private enum MenuBarAgentLayoutInspector {
 
   struct MenuBarLayout {
     let screen: NSScreen
+    let notchXRange: ClosedRange<Int>?
     let visibleStatusItemsMinX: CGFloat
+    let reservedLiveActivitiesSpan: CGFloat
     let hasOwnStatusItemsInOverflow: Bool
+  }
+
+  private struct ScreenDescriptor: Sendable {
+    let displayIdentifier: DisplayIdentifier?
+    let notchXRange: ClosedRange<Int>?
+  }
+
+  private struct WindowSnapshot {
+    let overflowIndicatorFrames: [CGRect]
+    let liveActivityFrames: [CGRect]
+    let ownStatusItemFrames: [CGRect]
+    let otherStatusItemFrames: [CGRect]
   }
 
   private struct WindowMeasurement: Sendable {
     let visibleStatusItemsMinX: CGFloat
+    let reservedLiveActivitiesSpan: CGFloat
     let hasOwnStatusItemsInOverflow: Bool
   }
 
   private static let menuBarAgentBundleIdentifier = "com.apple.MenuBarAgent"
   private static let overflowIndicatorAXIdentifierPrefix = "menu-bar-overflow-indicator"
-  private static let privacyIndicatorAXIdentifier = "com.apple.menuextra.audiovideo"
+  private static let liveActivityAXSubrole = "AXLiveActivity"
 
   // MenuBarAgent updates its accessibility tree atomically, typically 100–200ms after a layout change, without posting
-  // a notification. Removed items may remain in the tree temporarily with stale frames.
+  // a notification. Removed menu bar items may remain in the tree temporarily with stale frames.
   private static let layoutPollInterval: Duration = .milliseconds(50)
   private static let layoutSettleTimeout: Duration = .seconds(2)
 
@@ -472,16 +610,15 @@ private enum MenuBarAgentLayoutInspector {
   @MainActor
   static func settledMenuBarLayouts(
     ownStatusItemWidthCounts: () -> [Int: Int],
-    isPrivacyIndicatorInHiddenSection: Bool,
-    maxWaitForAllMenuBarLayouts: Duration = .zero,
-    maxWaitForOwnStatusItemOverflow: Duration = .zero,
+    maximumWaitForAllMenuBarLayouts: Duration = .zero,
+    maximumWaitForOwnStatusItemOverflow: Duration = .zero,
     using skyLightFramework: SkyLightFramework
   ) async throws -> [MenuBarLayout] {
     let deadline = ContinuousClock.now + layoutSettleTimeout
     let allMenuBarLayoutsDeadline =
-      maxWaitForAllMenuBarLayouts > .zero ? ContinuousClock.now + maxWaitForAllMenuBarLayouts : nil
+      maximumWaitForAllMenuBarLayouts > .zero ? ContinuousClock.now + maximumWaitForAllMenuBarLayouts : nil
     let ownStatusItemOverflowDeadline =
-      maxWaitForOwnStatusItemOverflow > .zero ? ContinuousClock.now + maxWaitForOwnStatusItemOverflow : nil
+      maximumWaitForOwnStatusItemOverflow > .zero ? ContinuousClock.now + maximumWaitForOwnStatusItemOverflow : nil
 
     while true {
       do {
@@ -494,26 +631,31 @@ private enum MenuBarAgentLayoutInspector {
         }
 
         let screens = NSScreen.screens
-        let expectedMenuBarLayoutCount = NSScreen.screensHaveSeparateSpaces ? screens.count : min(screens.count, 1)
-        let screenDisplayIdentifiers = screens.map(\.displayIdentifier)
+
+        let screenDescriptors = screens.map {
+          ScreenDescriptor(displayIdentifier: $0.displayIdentifier, notchXRange: $0.notchXRange)
+        }
+
         let widthCounts = ownStatusItemWidthCounts()
         let windowMeasurements = try await measureMenuBarWindows(
           menuBarAgentProcessIdentifier: menuBarAgent.processIdentifier,
-          screenDisplayIdentifiers: screenDisplayIdentifiers,
+          screenDescriptors: screenDescriptors,
           ownStatusItemWidthCounts: widthCounts,
-          isPrivacyIndicatorInHiddenSection: isPrivacyIndicatorInHiddenSection,
           using: skyLightFramework
         )
         let menuBarLayouts = screens.indices.compactMap { screenIndex in
           windowMeasurements[screenIndex].map { measurement in
             MenuBarLayout(
               screen: screens[screenIndex],
+              notchXRange: screenDescriptors[screenIndex].notchXRange,
               visibleStatusItemsMinX: measurement.visibleStatusItemsMinX,
+              reservedLiveActivitiesSpan: measurement.reservedLiveActivitiesSpan,
               hasOwnStatusItemsInOverflow: measurement.hasOwnStatusItemsInOverflow
             )
           }
         }
 
+        let expectedMenuBarLayoutCount = NSScreen.screensHaveSeparateSpaces ? screens.count : min(screens.count, 1)
         // When the screen is locked or displays are asleep, return an empty layout at the deadline instead of treating
         // the absence of menu bar windows as an unsettled layout.
         let isWaitingForAnyMenuBarLayout = expectedMenuBarLayoutCount > 0 && menuBarLayouts.isEmpty
@@ -549,9 +691,8 @@ private enum MenuBarAgentLayoutInspector {
   @concurrent
   private static func measureMenuBarWindows(
     menuBarAgentProcessIdentifier: pid_t,
-    screenDisplayIdentifiers: [DisplayIdentifier?],
+    screenDescriptors: [ScreenDescriptor],
     ownStatusItemWidthCounts: [Int: Int],
-    isPrivacyIndicatorInHiddenSection: Bool,
     using skyLightFramework: SkyLightFramework
   ) async throws -> [Int: WindowMeasurement] {
     let applicationElement = AXUIElement.element(for: menuBarAgentProcessIdentifier)
@@ -572,7 +713,7 @@ private enum MenuBarAgentLayoutInspector {
         // Some displays have more than one menu bar window; they contain the same items.
         guard
           let displayIdentifier = skyLightFramework.displayIdentifier(forWindow: menuBarWindowID),
-          let matchedScreenIndex = screenDisplayIdentifiers.firstIndex(of: displayIdentifier),
+          let matchedScreenIndex = screenDescriptors.firstIndex(where: { $0.displayIdentifier == displayIdentifier }),
           measurements[matchedScreenIndex] == nil
         else {
           continue
@@ -595,14 +736,16 @@ private enum MenuBarAgentLayoutInspector {
           throw Error.layoutNotSettled
         }
 
+        let windowSnapshot = try windowSnapshot(from: menuBarWindow)
+
         measurements[matchedScreenIndex] = try measure(
-          menuBarWindow,
-          withFrame: menuBarWindowFrame,
-          ownStatusItemWidthCounts: ownStatusItemWidthCounts,
-          isPrivacyIndicatorInHiddenSection: isPrivacyIndicatorInHiddenSection
+          windowSnapshot,
+          inWindowFrame: menuBarWindowFrame,
+          notchXRange: screenDescriptors[matchedScreenIndex].notchXRange,
+          ownStatusItemWidthCounts: ownStatusItemWidthCounts
         )
 
-        if measurements.count == screenDisplayIdentifiers.count {
+        if measurements.count == screenDescriptors.count {
           break
         }
       }
@@ -617,28 +760,25 @@ private enum MenuBarAgentLayoutInspector {
     return measurements
   }
 
-  private static func measure(
-    _ menuBarWindow: AXUIElement,
-    withFrame menuBarWindowFrame: CGRect,
-    ownStatusItemWidthCounts: [Int: Int],
-    isPrivacyIndicatorInHiddenSection: Bool
-  ) throws -> WindowMeasurement {
+  private static func windowSnapshot(from menuBarWindow: AXUIElement) throws -> WindowSnapshot {
     let processIdentifier = ProcessInfo.processInfo.processIdentifier
     var overflowIndicatorFrames: [CGRect] = []
+    var liveActivityFrames: [CGRect] = []
     var ownStatusItemFrames: [CGRect] = []
-    var otherStatusItems: [(frame: CGRect, child: AXUIElement?)] = []
+    var otherStatusItemFrames: [CGRect] = []
 
-    for statusItem in try menuBarWindow.children() {
+    for menuBarItem in try menuBarWindow.children() {
       guard
-        let attributes = try statusItem.values(for: [.position, .size, .identifier, .children]),
+        let attributes = try menuBarItem.values(for: [.position, .size, .subrole, .identifier, .children]),
         let frame = AXUIElement.frame(from: attributes),
+        !hasUnexpectedOptionalAttributeError(attributes[.subrole]),
         !hasUnexpectedOptionalAttributeError(attributes[.identifier]),
         !hasUnexpectedOptionalAttributeError(attributes[.children])
       else {
         throw Error.layoutNotSettled
       }
 
-      // Departing status items briefly report zero width.
+      // Departing menu bar items briefly report zero width.
       guard frame.width > 0 else {
         continue
       }
@@ -648,75 +788,93 @@ private enum MenuBarAgentLayoutInspector {
         continue
       }
 
+      if (attributes[.subrole] as? String) == liveActivityAXSubrole {
+        liveActivityFrames.append(frame)
+        continue
+      }
+
       // MenuBarAgent hosts each status item in an AX container whose first child is the owning app's remote element.
       let firstChild = (attributes[.children] as? [AXUIElement])?.first
 
       if firstChild.flatMap({ try? $0.processIdentifier() }) == processIdentifier {
         ownStatusItemFrames.append(frame)
       } else {
-        otherStatusItems.append((frame: frame, child: firstChild))
+        otherStatusItemFrames.append(frame)
       }
     }
 
-    // Until MenuBarAgent applies this process's latest lengths, its status items report prior widths or stale
+    return WindowSnapshot(
+      overflowIndicatorFrames: overflowIndicatorFrames,
+      liveActivityFrames: liveActivityFrames,
+      ownStatusItemFrames: ownStatusItemFrames,
+      otherStatusItemFrames: otherStatusItemFrames
+    )
+  }
+
+  private static func measure(
+    _ windowSnapshot: WindowSnapshot,
+    inWindowFrame menuBarWindowFrame: CGRect,
+    notchXRange: ClosedRange<Int>?,
+    ownStatusItemWidthCounts: [Int: Int]
+  ) throws -> WindowMeasurement {
+    // Until MenuBarAgent applies this process's latest status item lengths, they report prior widths or stale
     // duplicates.
-    let observedWidthCounts = widthCounts(from: ownStatusItemFrames.map(\.width))
+    let observedWidthCounts = widthCounts(from: windowSnapshot.ownStatusItemFrames.map(\.width))
 
     guard observedWidthCounts.allSatisfy({ width, count in count <= (ownStatusItemWidthCounts[width] ?? 0) }) else {
       throw Error.layoutNotSettled
     }
 
-    let nonOverflowingOwnStatusItemFrames = ownStatusItemFrames.filter {
-      !isOverflowing($0, overflowIndicatorFrames: overflowIndicatorFrames)
+    let nonOverflowingOwnStatusItemFrames = windowSnapshot.ownStatusItemFrames.filter {
+      !isOverflowing($0, overflowIndicatorFrames: windowSnapshot.overflowIndicatorFrames)
     }
 
-    let nonOverflowingOtherStatusItems = otherStatusItems.filter {
-      !isOverflowing($0.frame, overflowIndicatorFrames: overflowIndicatorFrames)
+    let nonOverflowingOtherStatusItemFrames = windowSnapshot.otherStatusItemFrames.filter {
+      !isOverflowing($0, overflowIndicatorFrames: windowSnapshot.overflowIndicatorFrames)
     }
 
-    let hasOverflowIndicator = !overflowIndicatorFrames.isEmpty
+    let isOverlappingOwnStatusItem = hasOverlappingFrames(nonOverflowingOwnStatusItemFrames)
+    let isOverlappingOtherStatusItem = nonOverflowingOwnStatusItemFrames.contains { ownStatusItemFrame in
+      nonOverflowingOtherStatusItemFrames.contains { $0.intersection(ownStatusItemFrame).width > 1 }
+    }
 
-    for (index, ownStatusItemFrame) in nonOverflowingOwnStatusItemFrames.enumerated() {
-      let isOverlappingOtherStatusItem = nonOverflowingOtherStatusItems.contains { otherStatusItem in
-        // MenuBarAgent exempts privacy indicators (e.g. screen sharing) from being dropped with hidden items. As a
-        // precaution, ignore overlap with a privacy indicator while `«` is present so it cannot stall settling.
-        otherStatusItem.frame.intersection(ownStatusItemFrame).width > 1
-          && !(hasOverflowIndicator && isPrivacyIndicatorElement(otherStatusItem.child))
-      }
+    // Removed status items linger briefly with stale frames that overlap their replacements, so any overlap means the
+    // layout has not yet settled.
+    if isOverlappingOwnStatusItem || isOverlappingOtherStatusItem {
+      throw Error.layoutNotSettled
+    }
 
-      let isOverlappingOwnStatusItem = nonOverflowingOwnStatusItemFrames.dropFirst(index + 1).contains {
-        $0.intersection(ownStatusItemFrame).width > 1
-      }
+    // On notched displays, MenuBarAgent always reserves space for Live Activity items to the right of the notch. Wait
+    // for them to stop overlapping, and measure only those on that side to avoid spanning the notch. On other displays,
+    // Live Activity items are dropped alongside hidden status items, so no space is reserved.
+    let reservedLiveActivitiesSpan: CGFloat
 
-      // Removed status items linger briefly with stale frames that overlap their replacements, so any overlap means the
-      // layout has not yet settled.
-      if isOverlappingOtherStatusItem || isOverlappingOwnStatusItem {
+    if let notchXRange {
+      let rightOfNotchMinX = menuBarWindowFrame.minX + CGFloat(notchXRange.upperBound) - 1
+      let rightOfNotchLiveActivityFrames = windowSnapshot.liveActivityFrames.filter { $0.minX >= rightOfNotchMinX }
+
+      if hasOverlappingFrames(rightOfNotchLiveActivityFrames) {
         throw Error.layoutNotSettled
       }
+
+      reservedLiveActivitiesSpan = liveActivitiesSpan(from: rightOfNotchLiveActivityFrames)
+    } else {
+      reservedLiveActivitiesSpan = 0
     }
 
     let candidateVisibleStatusItemsMinX =
-      (overflowIndicatorFrames + ownStatusItemFrames).map(\.maxX).max() ?? -CGFloat.infinity
-    let candidateVisibleStatusItems =
-      nonOverflowingOtherStatusItems
-      .filter { $0.frame.minX >= candidateVisibleStatusItemsMinX - 1 }
-      // Sort left-to-right so scanning stops at the first visible status item without extra AX IPC on items further to
-      // the right.
-      .sorted { $0.frame.minX < $1.frame.minX }
-    // If all own status items overflow or are dropped, a hidden-section privacy indicator can still be positioned to
-    // the right of `candidateVisibleStatusItemsMinX` and skew `visibleStatusItemsMinX`. Only exclude it if stored in
-    // the hidden section, so one intentionally placed in the visible section is still included.
-    let shouldExcludePrivacyIndicatorInHiddenSection =
-      nonOverflowingOwnStatusItemFrames.isEmpty && isPrivacyIndicatorInHiddenSection
-
+      (windowSnapshot.overflowIndicatorFrames + windowSnapshot.ownStatusItemFrames).map(\.maxX).max()
+      ?? -CGFloat.infinity
     let visibleStatusItemsMinX =
-      candidateVisibleStatusItems.first { statusItem in
-        !(shouldExcludePrivacyIndicatorInHiddenSection && isPrivacyIndicatorElement(statusItem.child))
-      }?.frame.minX ?? menuBarWindowFrame.maxX
+      nonOverflowingOtherStatusItemFrames
+      .map(\.minX)
+      .filter { $0 >= candidateVisibleStatusItemsMinX - 1 }
+      .min() ?? menuBarWindowFrame.maxX
 
     return WindowMeasurement(
       visibleStatusItemsMinX: visibleStatusItemsMinX - menuBarWindowFrame.minX,
-      hasOwnStatusItemsInOverflow: nonOverflowingOwnStatusItemFrames.count < ownStatusItemFrames.count
+      reservedLiveActivitiesSpan: reservedLiveActivitiesSpan,
+      hasOwnStatusItemsInOverflow: nonOverflowingOwnStatusItemFrames.count < windowSnapshot.ownStatusItemFrames.count
     )
   }
 
@@ -735,21 +893,31 @@ private enum MenuBarAgentLayoutInspector {
     return error != .attributeUnsupported && error != .noValue
   }
 
-  // Overflowing status items collapse behind the `«` indicator with their right edge inside the indicator's horizontal
-  // bounds.
+  private static func hasOverlappingFrames(_ frames: [CGRect]) -> Bool {
+    return frames.enumerated().contains { index, frame in
+      frames.dropFirst(index + 1).contains { $0.intersection(frame).width > 1 }
+    }
+  }
+
+  // Overflowing status items collapse behind the `«` overflow indicator with their right edge inside the indicator's
+  // horizontal bounds.
   private static func isOverflowing(_ frame: CGRect, overflowIndicatorFrames: [CGRect]) -> Bool {
     // Allow 1pt beyond the right edge to account for rounding differences.
     return overflowIndicatorFrames.contains { frame.maxX > $0.minX && frame.maxX <= $0.maxX + 1 }
   }
 
-  private static func isPrivacyIndicatorElement(_ child: AXUIElement?) -> Bool {
-    guard let grandchildren = try? child?.children() else {
-      return false
+  // Measures the span of Live Activity items, including MenuBarAgent's ~16pt spacing between them. Excludes the gap
+  // after the rightmost Live Activity item, which MenuBarAgent increases from 8pt to 40pt when status items overflow or
+  // are dropped.
+  private static func liveActivitiesSpan(from liveActivityFrames: [CGRect]) -> CGFloat {
+    guard
+      let minX = liveActivityFrames.map(\.minX).min(),
+      let maxX = liveActivityFrames.map(\.maxX).max()
+    else {
+      return 0
     }
 
-    return grandchildren.contains { element in
-      (try? element.value(for: .identifier, as: String.self)) == privacyIndicatorAXIdentifier
-    }
+    return maxX - minX
   }
 }
 
@@ -806,14 +974,22 @@ private enum MenuBarOwnerLayoutInspector {
   }
 }
 
-// Chooses status item lengths that hide status items without showing MenuBarAgent's overflow indicator (`«`): on each
+private struct StatusItemLengths: Sendable {
+  let boundary: Int
+  let spacers: [Int]
+
+  var rightToLeft: [Int] { [boundary] + spacers }
+}
+
+// Chooses status item lengths that hide menu bar items without showing MenuBarAgent's `«` overflow indicator: on each
 // display, the first status item that doesn't fit must also exceed the width of the overflow area (spanning from the
 // right edge of the app name menu to where the overflow indicator would appear), causing MenuBarAgent to drop that
 // status item and every menu bar item to its left.
-private enum SpacerStatusItemLengthSolver {
+private enum StatusItemLengthSolver {
   struct DisplayConstraints: Sendable {
     let width: Int
     let visibleStatusItemsMinX: Int
+    let reservedLiveActivitiesSpan: Int
     let overflowAreaMinX: Int
     let notchXRange: ClosedRange<Int>?
     let isPrioritized: Bool
@@ -828,18 +1004,20 @@ private enum SpacerStatusItemLengthSolver {
     init(
       width: CGFloat,
       visibleStatusItemsMinX: CGFloat,
+      reservedLiveActivitiesSpan: CGFloat,
       notchXRange: ClosedRange<Int>?,
       appNameMaxX: CGFloat? = nil,
       isPrioritized: Bool
     ) {
       self.width = Int(width)
       self.visibleStatusItemsMinX = Int(visibleStatusItemsMinX.rounded(.down))
+      self.reservedLiveActivitiesSpan = Int(reservedLiveActivitiesSpan.rounded(.up))
       self.overflowAreaMinX =
-        appNameMaxX.map { min(SpacerStatusItemLengthSolver.defaultOverflowAreaMinX, Int($0.rounded(.down))) }
-        ?? SpacerStatusItemLengthSolver.defaultOverflowAreaMinX
+        appNameMaxX.map { min(StatusItemLengthSolver.defaultOverflowAreaMinX, Int($0.rounded(.down))) }
+        ?? StatusItemLengthSolver.defaultOverflowAreaMinX
       self.notchXRange = notchXRange
       self.isPrioritized = isPrioritized
-      self.visibleStatusItemsShiftTolerance = SpacerStatusItemLengthSolver.defaultVisibleStatusItemsShiftTolerance
+      self.visibleStatusItemsShiftTolerance = StatusItemLengthSolver.defaultVisibleStatusItemsShiftTolerance
     }
   }
 
@@ -851,11 +1029,8 @@ private enum SpacerStatusItemLengthSolver {
   }
 
   struct Solution: Sendable {
-    let boundaryLength: Int
-    let spacerLengths: [Int]
+    let statusItemLengths: StatusItemLengths
     let displayOutcomes: [DisplayOutcome]
-
-    var statusItemLengths: [Int] { [boundaryLength] + spacerLengths }
   }
 
   private struct DisplayState {
@@ -871,16 +1046,22 @@ private enum SpacerStatusItemLengthSolver {
   // Spacer status item lengths depend on where visible status items begin, which shifts as status items resize. This
   // tolerance keeps lengths valid for shifts of up to this many points in either direction; larger shifts can briefly
   // show macOS's `«` overflow indicator until recalculated. Higher values prevent more resize flashes, but leave less
-  // space before wide app menus reach the spacers and trigger `«` (forcing a fallback to a lower tolerance).
+  // space before wide app menus reach the spacers and trigger the `«` overflow indicator (forcing a fallback to a
+  // lower tolerance).
   private static let defaultVisibleStatusItemsShiftTolerance = 60
   private static let fallbackShiftTolerances = [40, 10, 0]
   // AppKit adds ~16pt of button padding to each status item window; staying above that prevents padding compensation
   // from pushing `NSStatusItem.length` to 0 or negative sentinel values (`variableLength` / `squareLength`).
   private static let minimumStatusItemLength = 20
-  // Clearance beyond a fitting spacer's width between `notchXRange.upperBound` and visible status items: ~44.5pt when
-  // items follow (~20.5pt notch margin + ~24pt reserved for `«`), plus up to ~14pt beside a system module such as a
-  // privacy indicator.
+  // Clearance required between `notchXRange.upperBound` and visible status items beyond a fitting spacer's width:
+  // ~44.5pt beside third-party status items (~20.5pt notch margin + ~24pt reserved for the `«` overflow indicator),
+  // plus ~14.5pt of extra padding MenuBarAgent adds next to Control Center modules (Battery, Control Center, Clock),
+  // totaling 59pt.
   private static let rightOfNotchClearance = 59
+  // When Live Activity items are present on a notched display, MenuBarAgent reserves a 40pt overflow-indicator slot
+  // (15pt + 18pt indicator + 7pt) between them and the next status item even when the `«` overflow indicator is
+  // hidden—16pt wider than the ~24pt overflow-indicator clearance accounted for in `rightOfNotchClearance`.
+  private static let liveActivitiesOverflowSlotExtraClearance = 16
 
   @concurrent
   static func solve(
@@ -902,8 +1083,9 @@ private enum SpacerStatusItemLengthSolver {
       maxX: Int(prioritizedAppMenusMaxX.rounded(.up)) + safetyMargin
     )
 
-    // Reduce shift tolerance proactively whenever the menu bar owner's menus extend past the default-tolerance
-    // limit—even if `«` isn't currently visible—so unrelated updates don't revert to a narrower limit and flash `«`.
+    // Proactively reduce shift tolerance when the menu bar owner's menus exceed the default limit. Do this even if
+    // the `«` overflow indicator is hidden, preventing unrelated updates from restoring a narrower limit and causing it
+    // to briefly appear.
     guard solution.displayOutcomes[prioritizedIndex] < requiredOutcome else {
       return solution
     }
@@ -984,15 +1166,14 @@ private enum SpacerStatusItemLengthSolver {
           // Status items cost backing-store memory in proportion to their length, so minimize total length.
           shouldMinimizeTotalLength: true
         ),
-        let boundaryLength = lengths.first
+        let boundaryStatusItemLength = lengths.first
       else {
         continue
       }
 
       // Lengths are ordered right to left, so the first length applies to the rightmost (boundary) status item.
       return Solution(
-        boundaryLength: boundaryLength,
-        spacerLengths: Array(lengths.dropFirst()),
+        statusItemLengths: StatusItemLengths(boundary: boundaryStatusItemLength, spacers: Array(lengths.dropFirst())),
         displayOutcomes: displayConstraints.indices.map { index in
           requiredIndices.contains(index)
             ? displayOutcome(of: lengths, for: displayConstraints[index])
@@ -1200,7 +1381,7 @@ private enum SpacerStatusItemLengthSolver {
       : DisplayState(placedStatusItemsMinX: displayState.placedStatusItemsMinX, appMenusMaxXTarget: nil)
   }
 
-  // Appends additional spacers so hidden items still cannot fit even if all visible status items disappear.
+  // Appends additional spacers so hidden menu bar items still cannot fit even if all visible status items disappear.
   private static func appendingCoverageSpacers(
     to lengths: [Int],
     for displayConstraints: [DisplayConstraints]
@@ -1230,8 +1411,8 @@ private enum SpacerStatusItemLengthSolver {
   private static func coverageDeficit(of lengths: [Int], for displayConstraints: DisplayConstraints) -> Int {
     let requiredLengthSum: Int
 
-    // Total effective spacer width must cover the entire placeable region (right of the notch on notched displays, or
-    // right of `overflowAreaMinX` otherwise).
+    // Total effective spacer width must cover the entire placeable region (to the right of the notch on notched
+    // displays, or to the right of `overflowAreaMinX` otherwise).
     if let notchXRange = displayConstraints.notchXRange {
       requiredLengthSum = max(0, displayConstraints.width - notchXRange.upperBound + 1)
     } else {
@@ -1271,18 +1452,27 @@ private enum SpacerStatusItemLengthSolver {
 
   private static func minimumFittingStatusItemMinX(for displayConstraints: DisplayConstraints) -> Int {
     if let notchXRange = displayConstraints.notchXRange {
-      return max(notchXRange.upperBound + rightOfNotchClearance, displayConstraints.overflowAreaMinX) + safetyMargin
+      let liveActivitiesClearance =
+        displayConstraints.reservedLiveActivitiesSpan > 0
+        ? displayConstraints.reservedLiveActivitiesSpan + liveActivitiesOverflowSlotExtraClearance
+        : 0
+      return max(
+        notchXRange.upperBound + rightOfNotchClearance + liveActivitiesClearance,
+        displayConstraints.overflowAreaMinX
+      ) + safetyMargin
     }
 
     return displayConstraints.overflowAreaMinX + safetyMargin
   }
 
-  // Deliberately omits `rightOfNotchClearance`: assuming zero clearance is conservative when forcing an item to drop.
   private static func minimumRightOfNotchDroppedLength(
     placedStatusItemsMinX: Int,
     shiftTolerance: Int,
     notchXRange: ClosedRange<Int>
   ) -> Int {
+    // Assume the full right-of-notch width is available by excluding `rightOfNotchClearance` and
+    // `reservedLiveActivitiesSpan`. This conservatively forces the spacer to drop and keeps it valid if Live Activity
+    // items disappear.
     return placedStatusItemsMinX + shiftTolerance - notchXRange.upperBound + safetyMargin + 1
   }
 
@@ -1304,43 +1494,16 @@ private final class MenuBarItemVisibilityController {
     }
   }
 
-  private enum State {
-    case menuBarItemsVisible
-    case menuBarItemsHidden
-  }
-
-  private enum LayoutUpdateTrigger {
-    case unconditional
-    case ownStatusItemOverflow
-  }
-
-  private struct LayoutUpdateRequest {
-    let measureAt: ContinuousClock.Instant
-    let maxWaitForAllMenuBarLayouts: Duration
-    let trigger: LayoutUpdateTrigger
-
-    var isConditional: Bool { trigger == .ownStatusItemOverflow }
-
-    func merged(with other: Self) -> Self {
-      return LayoutUpdateRequest(
-        measureAt: max(measureAt, other.measureAt),
-        maxWaitForAllMenuBarLayouts: max(maxWaitForAllMenuBarLayouts, other.maxWaitForAllMenuBarLayouts),
-        trigger: trigger == .unconditional || other.trigger == .unconditional
-          ? .unconditional
-          : .ownStatusItemOverflow
-      )
-    }
-  }
-
-  private struct AppliedLayout {
+  private struct StatusItemLayout {
     struct Display {
       let name: String
       let isPrioritized: Bool
       let visibleStatusItemsMinX: Int
-      let outcome: SpacerStatusItemLengthSolver.DisplayOutcome
+      let reservedLiveActivitiesSpan: Int
+      let outcome: StatusItemLengthSolver.DisplayOutcome
     }
 
-    let statusItemLengths: [Int]
+    let statusItemLengths: StatusItemLengths
     let displays: [Display]
 
     var diagnosticLines: [String] {
@@ -1354,40 +1517,124 @@ private final class MenuBarItemVisibilityController {
         }
 
         let priorityMarker = display.isPrioritized ? " (prioritized)" : ""
+        let liveActivitiesDescription =
+          display.reservedLiveActivitiesSpan > 0
+          ? " (reserving \(display.reservedLiveActivitiesSpan)pt for Live Activity items)"
+          : ""
 
         return
-          "\(display.name)\(priorityMarker): visible status items start at x=\(display.visibleStatusItemsMinX), \(outcomeDescription)"
+          "\(display.name)\(priorityMarker): visible status items start at x=\(display.visibleStatusItemsMinX)\(liveActivitiesDescription), \(outcomeDescription)"
       }
     }
   }
 
+  @MainActor
+  private final class HidingSession {
+    enum LiveActivitySuppression {
+      case activating(Task<Void, Never>)
+      case active(MenuBarClientCoreFramework.AssessmentModeAssertion)
+      case failed(String)
+
+      var diagnosticDescription: String {
+        switch self {
+        case .activating: "activating"
+        case .active: "active"
+        case .failed(let reason): "failed (\(reason))"
+        }
+      }
+    }
+
+    var spacerStatusItems: [NSStatusItem] = []
+    var liveActivitySuppression: LiveActivitySuppression
+    var appliedLayout: StatusItemLayout?
+    var pendingLayoutUpdate: (task: Task<Void, Never>, request: LayoutUpdateRequest)?
+
+    init(liveActivitySuppression: LiveActivitySuppression) {
+      self.liveActivitySuppression = liveActivitySuppression
+    }
+
+    isolated deinit {
+      invalidate()
+    }
+
+    func reconcileSpacerStatusItems(lengths: [Int]) {
+      removeExcessSpacerStatusItems(keeping: lengths.count)
+
+      while spacerStatusItems.count < lengths.count {
+        let index = spacerStatusItems.count
+
+        let spacerStatusItem = NSStatusBar.system.statusItem(withLength: CGFloat(lengths[index]))
+        spacerStatusItem.autosaveName = MenuBarItemVisibilityController.spacerStatusItemAutosaveName(index: index)
+        spacerStatusItem.behavior = .terminationOnRemoval
+        spacerStatusItem.button?.isEnabled = false
+
+        spacerStatusItems.append(spacerStatusItem)
+      }
+    }
+
+    func removeSpacerStatusItems() {
+      removeExcessSpacerStatusItems(keeping: 0)
+    }
+
+    func invalidate() {
+      pendingLayoutUpdate?.task.cancel()
+
+      switch liveActivitySuppression {
+      case .activating(let task): task.cancel()
+      case .active(let assertion): assertion.invalidate()
+      case .failed: break
+      }
+
+      removeSpacerStatusItems()
+
+      self.appliedLayout = nil
+      self.pendingLayoutUpdate = nil
+    }
+
+    private func removeExcessSpacerStatusItems(keeping count: Int) {
+      // Remove leftmost (dropped/blocking) spacers before rightmost (fitting) ones so a blocking spacer can't briefly
+      // shift into the overflow area and cause the `«` overflow indicator to appear during teardown on non-notched
+      // displays.
+      while spacerStatusItems.count > count, let spacerStatusItem = spacerStatusItems.popLast() {
+        NSStatusBar.system.removeStatusItem(spacerStatusItem)
+      }
+    }
+  }
+
+  private struct LayoutUpdateRequest {
+    let measureAt: ContinuousClock.Instant
+    let maximumWaitForAllMenuBarLayouts: Duration
+    let requiresOwnStatusItemOverflow: Bool
+
+    func merged(with other: Self) -> Self {
+      return LayoutUpdateRequest(
+        measureAt: max(measureAt, other.measureAt),
+        maximumWaitForAllMenuBarLayouts: max(maximumWaitForAllMenuBarLayouts, other.maximumWaitForAllMenuBarLayouts),
+        requiresOwnStatusItemOverflow: requiresOwnStatusItemOverflow && other.requiresOwnStatusItemOverflow
+      )
+    }
+  }
+
   private static let boundaryStatusItemAutosaveName = "Boundary"
-  private static let boundaryMenuBarItem = MenuBarAgentPositionStore.MenuBarItem.statusItem(
-    autosaveName: boundaryStatusItemAutosaveName
-  )
   private static let spacerStatusItemAutosaveNamePrefix = "Spacer-"
   private static let maximumPositionIncrement = 0.01
   private static let widthMatchTolerance: CGFloat = 0.5
   private static let displayResetMeasurementDelay: Duration = .milliseconds(500)
   private static let positionRepairMeasurementDelay: Duration = .milliseconds(200)
   private static let overflowMeasurementDelay: Duration = .milliseconds(50)
-  private static let maxWaitForAllMenuBarLayouts: Duration = .milliseconds(500)
-  private static let maxWaitForOwnStatusItemOverflow: Duration = .milliseconds(300)
+  private static let maximumWaitForAllMenuBarLayouts: Duration = .milliseconds(500)
+  private static let maximumWaitForOwnStatusItemOverflow: Duration = .milliseconds(300)
   private static let layoutSettleRetryDelays: [Duration] = [.seconds(2), .seconds(5)]
 
   private let startDate = Date.now
   private let skyLightFramework: SkyLightFramework
+  private let menuBarClientCoreFramework: MenuBarClientCoreFramework
   private let overflowMonitor: MenuBarAgentOverflowMonitor
   private let boundaryStatusItem: NSStatusItem
-  private var spacerStatusItems: [NSStatusItem] = []
-  private var state: State = .menuBarItemsVisible
-  private var appliedLayout: AppliedLayout?
-  // Invariant: `pendingLayoutUpdate` is only active while `state == .menuBarItemsHidden`. Leaving that state must
-  // cancel it, so update tasks rely on `!Task.isCancelled` rather than re-checking `state`.
-  private var pendingLayoutUpdate: (task: Task<Void, Never>, request: LayoutUpdateRequest)?
+  private var hidingSession: HidingSession?
   private var observationTask: Task<Void, Never>?
 
-  private var statusItems: [NSStatusItem] { [boundaryStatusItem] + spacerStatusItems }
+  private var ownStatusItems: [NSStatusItem] { [boundaryStatusItem] + (hidingSession?.spacerStatusItems ?? []) }
 
   init() throws {
     guard
@@ -1403,10 +1650,12 @@ private final class MenuBarItemVisibilityController {
     try MenuBarAgentPositionStore.ensureAccessible()
 
     let skyLightFramework = try SkyLightFramework()
+    let menuBarClientCoreFramework = try MenuBarClientCoreFramework()
     let positionStoreChanges = try MenuBarAgentPositionStore.changes()
     let overflowMonitor = MenuBarAgentOverflowMonitor()
 
     self.skyLightFramework = skyLightFramework
+    self.menuBarClientCoreFramework = menuBarClientCoreFramework
     self.overflowMonitor = overflowMonitor
 
     let boundaryStatusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -1437,13 +1686,14 @@ private final class MenuBarItemVisibilityController {
           for await _ in NotificationCenter.default.notifications(
             named: NSApplication.didChangeScreenParametersNotification
           ) {
-            await self?.handleDisplayReset()
+            await self?.scheduleLayoutUpdateAfterDisplayReset()
           }
         }
 
         group.addTask {
-          // Private AppKit notification posted when the active display changes (e.g. focus moves to another monitor).
-          // Only trigger a conditional update so switching displays does not rebuild spacers unless `«` appears.
+          // Private AppKit notification posted when the active display changes (e.g. focus moves to another display).
+          // Only trigger a conditional update so switching displays does not rebuild spacers unless the `«` overflow
+          // indicator appears.
           for await _ in NSWorkspace.shared.notificationCenter.notifications(
             named: Notification.Name("NSWorkspaceActiveDisplayDidChangeNotification")
           ) {
@@ -1458,15 +1708,15 @@ private final class MenuBarItemVisibilityController {
         ] {
           group.addTask {
             for await _ in wakeNotification.center.notifications(named: wakeNotification.name) {
-              await self?.handleDisplayReset()
+              await self?.scheduleLayoutUpdateAfterDisplayReset()
             }
           }
         }
       }
     }
 
-    // Leave items visible on first run so the boundary status item can be positioned before hiding.
-    if MenuBarAgentPositionStore.position(of: Self.boundaryMenuBarItem) != nil {
+    // Leave menu bar items visible on first run so the boundary status item can be positioned before hiding.
+    if MenuBarAgentPositionStore.position(ofStatusItemWithAutosaveName: Self.boundaryStatusItemAutosaveName) != nil {
       hideMenuBarItems()
     } else {
       showMenuBarItems()
@@ -1478,35 +1728,34 @@ private final class MenuBarItemVisibilityController {
   }
 
   func showMenuBarItems() {
-    pendingLayoutUpdate?.task.cancel()
-    removeSpacerStatusItems()
+    endHidingSession()
 
     boundaryStatusItem.length = NSStatusItem.variableLength
     boundaryStatusItem.button?.title = "􂉏"
     boundaryStatusItem.button?.isEnabled = true
-
-    self.state = .menuBarItemsVisible
-    self.appliedLayout = nil
-    self.pendingLayoutUpdate = nil
   }
 
   @objc func hideMenuBarItems() {
-    guard state == .menuBarItemsVisible else {
+    guard hidingSession == nil else {
       return
     }
-
-    self.state = .menuBarItemsHidden
 
     boundaryStatusItem.button?.title = ""
     boundaryStatusItem.button?.isEnabled = false
 
+    self.hidingSession = HidingSession(liveActivitySuppression: startLiveActivitySuppression())
+
+    // Measure immediately to avoid waiting ~0.5–0.8s for suppressed Live Activity items to animate out. A temporarily
+    // overestimated reservation on a notched display can reduce app-menu clearance on other displays; if a boundary or
+    // spacer status item overflows, the overflow monitor triggers a fresh measurement.
     scheduleLayoutUpdate()
   }
 
   func toggleMenuBarItemVisibility() {
-    switch state {
-    case .menuBarItemsVisible: hideMenuBarItems()
-    case .menuBarItemsHidden: showMenuBarItems()
+    if hidingSession != nil {
+      showMenuBarItems()
+    } else {
+      hideMenuBarItems()
     }
   }
 
@@ -1517,29 +1766,31 @@ private final class MenuBarItemVisibilityController {
 
     observationTask.cancel()
     overflowMonitor.terminate()
-    pendingLayoutUpdate?.task.cancel()
-    removeSpacerStatusItems()
+    endHidingSession()
     NSStatusBar.system.removeStatusItem(boundaryStatusItem)
 
-    self.appliedLayout = nil
-    self.pendingLayoutUpdate = nil
     self.observationTask = nil
   }
 
   func logDiagnosticReport() {
-    let targetLengths = appliedLayout?.statusItemLengths ?? []
-    let menuBarItems = statusItems.compactMap { $0.autosaveName.map(MenuBarAgentPositionStore.MenuBarItem.statusItem) }
-    let positions = MenuBarAgentPositionStore.positions(of: menuBarItems)
+    let positions = MenuBarAgentPositionStore.positions(
+      ofStatusItemsWithAutosaveNames: ownStatusItems.compactMap(\.autosaveName)
+    )
+    let isHiding = hidingSession != nil
+    let liveActivitySuppressionDescription = hidingSession?.liveActivitySuppression.diagnosticDescription ?? "inactive"
+    let appliedLayout = hidingSession?.appliedLayout
+    let targetLengths = appliedLayout?.statusItemLengths.rightToLeft ?? []
 
     var lines = [
       "Diagnostic report:",
       "  Started: \(startDate.formatted(.dateTime))",
       "  Screens have separate spaces: \(NSScreen.screensHaveSeparateSpaces)",
-      "  Menu bar items hidden: \(state == .menuBarItemsHidden)",
+      "  Hiding menu bar items: \(isHiding)",
+      "  Live Activity item suppression: \(liveActivitySuppressionDescription)",
       "  Status items:"
     ]
 
-    for (index, statusItem) in statusItems.enumerated() {
+    for (index, statusItem) in ownStatusItems.enumerated() {
       let name = statusItem.autosaveName ?? "<none>"
       let windowWidth = statusItem.button?.window?.frame.width
       let windowWidthDescription = windowWidth?.description ?? "<unavailable>"
@@ -1553,8 +1804,7 @@ private final class MenuBarItemVisibilityController {
         widthDetails = "length \(statusItem.length)"
       }
 
-      let position =
-        statusItem.autosaveName.flatMap { positions[.statusItem(autosaveName: $0)]?.description } ?? "<unavailable>"
+      let position = statusItem.autosaveName.flatMap { positions[$0]?.description } ?? "<unavailable>"
       let visibilitySuffix = statusItem.isVisible ? "" : ", not visible"
 
       lines.append(
@@ -1573,20 +1823,18 @@ private final class MenuBarItemVisibilityController {
   }
 
   private func handlePositionStoreChange() {
-    guard state == .menuBarItemsHidden else {
+    guard let hidingSession else {
       return
     }
 
-    guard appliedLayout != nil else {
+    guard hidingSession.appliedLayout != nil else {
       scheduleLayoutUpdate()
       return
     }
 
-    let result = setMenuBarItemPositions(spacerCount: spacerStatusItems.count)
-
-    switch result {
+    switch setSpacerStatusItemPositions(count: hidingSession.spacerStatusItems.count) {
     case .unchanged:
-      // Our own writes trigger the file watcher; ignore unchanged tables to avoid a feedback loop.
+      // Writes from this process trigger the file watcher; ignore unchanged tables to avoid a feedback loop.
       return
 
     case .updated:
@@ -1600,60 +1848,60 @@ private final class MenuBarItemVisibilityController {
     }
   }
 
-  private func handleDisplayReset() {
-    guard state == .menuBarItemsHidden else {
-      return
-    }
-
+  private func scheduleLayoutUpdateAfterDisplayReset() {
     scheduleLayoutUpdate(
       after: Self.displayResetMeasurementDelay,
-      maxWaitForAllMenuBarLayouts: Self.maxWaitForAllMenuBarLayouts
+      maximumWaitForAllMenuBarLayouts: Self.maximumWaitForAllMenuBarLayouts
     )
+  }
+
+  private func scheduleLayoutUpdateIfOverflowing() {
+    scheduleLayoutUpdate(after: Self.overflowMeasurementDelay, requiresOwnStatusItemOverflow: true)
   }
 
   private func scheduleLayoutUpdate(
     after delay: Duration = .zero,
-    maxWaitForAllMenuBarLayouts: Duration = .zero,
-    trigger: LayoutUpdateTrigger = .unconditional
+    maximumWaitForAllMenuBarLayouts: Duration = .zero,
+    requiresOwnStatusItemOverflow: Bool = false
   ) {
+    guard let hidingSession else {
+      return
+    }
+
     let requestedUpdate = LayoutUpdateRequest(
       measureAt: ContinuousClock.now + delay,
-      maxWaitForAllMenuBarLayouts: maxWaitForAllMenuBarLayouts,
-      trigger: trigger
+      maximumWaitForAllMenuBarLayouts: maximumWaitForAllMenuBarLayouts,
+      requiresOwnStatusItemOverflow: requiresOwnStatusItemOverflow
     )
-    // Preserve the stricter delay, display-layout wait, and unconditional trigger of any superseded update so a brief
-    // overflow event cannot cut short a pending display-reset measurement.
-    let effectiveRequest = pendingLayoutUpdate?.request.merged(with: requestedUpdate) ?? requestedUpdate
+    // Preserve the stricter delay, display-layout wait, and unconditional requirement of any superseded update so a
+    // brief overflow event cannot cut short a pending display-reset measurement.
+    let effectiveRequest = hidingSession.pendingLayoutUpdate?.request.merged(with: requestedUpdate) ?? requestedUpdate
 
-    pendingLayoutUpdate?.task.cancel()
-    self.pendingLayoutUpdate = (
-      task: Task { [weak self] in
-        await self?.performLayoutUpdate(for: effectiveRequest)
+    hidingSession.pendingLayoutUpdate?.task.cancel()
+    hidingSession.pendingLayoutUpdate = (
+      task: Task { [weak self, weak hidingSession] in
+        guard let hidingSession else {
+          return
+        }
+
+        await self?.performLayoutUpdate(for: effectiveRequest, in: hidingSession)
       },
       request: effectiveRequest
     )
   }
 
-  private func scheduleLayoutUpdateIfOverflowing() {
-    guard state == .menuBarItemsHidden else {
-      return
-    }
-
-    scheduleLayoutUpdate(after: Self.overflowMeasurementDelay, trigger: .ownStatusItemOverflow)
-  }
-
-  private func performLayoutUpdate(for request: LayoutUpdateRequest) async {
+  private func performLayoutUpdate(for request: LayoutUpdateRequest, in session: HidingSession) async {
     defer {
       // A superseded update is cancelled before its replacement is stored; do not clear the replacement.
       if !Task.isCancelled {
-        self.pendingLayoutUpdate = nil
+        session.pendingLayoutUpdate = nil
       }
     }
 
     guard
       let menuBarLayouts = await settledMenuBarLayouts(for: request),
       !menuBarLayouts.isEmpty,
-      !request.isConditional || menuBarLayouts.contains(where: \.hasOwnStatusItemsInOverflow)
+      !request.requiresOwnStatusItemOverflow || menuBarLayouts.contains(where: \.hasOwnStatusItemsInOverflow)
     else {
       return
     }
@@ -1675,16 +1923,17 @@ private final class MenuBarItemVisibilityController {
 
     let displayConstraints = menuBarLayouts.map { menuBarLayout in
       let isPrioritized = menuBarLayout.screen == prioritizedScreen
-      return SpacerStatusItemLengthSolver.DisplayConstraints(
+      return StatusItemLengthSolver.DisplayConstraints(
         width: menuBarLayout.screen.frame.width,
         visibleStatusItemsMinX: menuBarLayout.visibleStatusItemsMinX,
-        notchXRange: menuBarLayout.screen.notchXRange,
+        reservedLiveActivitiesSpan: menuBarLayout.reservedLiveActivitiesSpan,
+        notchXRange: menuBarLayout.notchXRange,
         appNameMaxX: isPrioritized ? menuBarOwnerMetrics?.appNameMaxX : nil,
         isPrioritized: isPrioritized
       )
     }
 
-    let solution = await SpacerStatusItemLengthSolver.solve(
+    let solution = await StatusItemLengthSolver.solve(
       for: displayConstraints,
       prioritizedAppMenusMaxX: menuBarOwnerMetrics?.menusMaxX
     )
@@ -1694,33 +1943,43 @@ private final class MenuBarItemVisibilityController {
     }
 
     guard let solution else {
-      Log.info("Unable to find status item lengths that hide items on any display.")
+      Log.info("Unable to find status item lengths that hide menu bar items on any display.")
       return
     }
 
-    applyHiddenLayout(solution, menuBarLayouts: menuBarLayouts, prioritizedScreen: prioritizedScreen)
+    let layout = StatusItemLayout(
+      statusItemLengths: solution.statusItemLengths,
+      displays: menuBarLayouts.indices.map { index in
+        let constraints = displayConstraints[index]
+        return StatusItemLayout.Display(
+          name: menuBarLayouts[index].screen.localizedName,
+          isPrioritized: constraints.isPrioritized,
+          visibleStatusItemsMinX: constraints.visibleStatusItemsMinX,
+          reservedLiveActivitiesSpan: constraints.reservedLiveActivitiesSpan,
+          outcome: solution.displayOutcomes[index]
+        )
+      }
+    )
+
+    applyLayout(layout, to: session)
   }
 
   private func settledMenuBarLayouts(
     for request: LayoutUpdateRequest
   ) async -> [MenuBarAgentLayoutInspector.MenuBarLayout]? {
     var measureAt = request.measureAt
-    var maxWaitForOwnStatusItemOverflow = request.isConditional ? Self.maxWaitForOwnStatusItemOverflow : .zero
+    var maximumWaitForOwnStatusItemOverflow =
+      request.requiresOwnStatusItemOverflow ? Self.maximumWaitForOwnStatusItemOverflow : .zero
     var remainingRetryDelays = Self.layoutSettleRetryDelays[...]
 
     while !Task.isCancelled {
       do {
         try await Task.sleep(until: measureAt, clock: .continuous)
 
-        let isPrivacyIndicatorInHiddenSection = MenuBarAgentPositionStore.isMenuBarItem(
-          .privacyIndicator,
-          positionedLeftOf: Self.boundaryMenuBarItem
-        )
         let layouts = try await MenuBarAgentLayoutInspector.settledMenuBarLayouts(
           ownStatusItemWidthCounts: ownStatusItemWidthCounts,
-          isPrivacyIndicatorInHiddenSection: isPrivacyIndicatorInHiddenSection,
-          maxWaitForAllMenuBarLayouts: request.maxWaitForAllMenuBarLayouts,
-          maxWaitForOwnStatusItemOverflow: maxWaitForOwnStatusItemOverflow,
+          maximumWaitForAllMenuBarLayouts: request.maximumWaitForAllMenuBarLayouts,
+          maximumWaitForOwnStatusItemOverflow: maximumWaitForOwnStatusItemOverflow,
           using: skyLightFramework
         )
 
@@ -1745,7 +2004,7 @@ private final class MenuBarItemVisibilityController {
         Log.info("Retrying menu bar layout update in \(retryDelay).")
 
         measureAt = .now + retryDelay
-        maxWaitForOwnStatusItemOverflow = .zero
+        maximumWaitForOwnStatusItemOverflow = .zero
 
       } catch {
         if !Task.isCancelled {
@@ -1760,17 +2019,17 @@ private final class MenuBarItemVisibilityController {
   }
 
   private func ownStatusItemWidthCounts() -> [Int: Int] {
-    return MenuBarAgentLayoutInspector.widthCounts(from: statusItems.compactMap { $0.button?.window?.frame.width })
+    return MenuBarAgentLayoutInspector.widthCounts(from: ownStatusItems.compactMap { $0.button?.window?.frame.width })
   }
 
-  private func applyHiddenLayout(
-    _ solution: SpacerStatusItemLengthSolver.Solution,
-    menuBarLayouts: [MenuBarAgentLayoutInspector.MenuBarLayout],
-    prioritizedScreen: NSScreen?
-  ) {
+  private func applyLayout(_ layout: StatusItemLayout, to session: HidingSession) {
+    guard hidingSession === session else {
+      return
+    }
+
     // Write positions before creating the spacer status items as MenuBarAgent places each new item using the saved
     // position for its autosave name.
-    switch setMenuBarItemPositions(spacerCount: solution.spacerLengths.count) {
+    switch setSpacerStatusItemPositions(count: layout.statusItemLengths.spacers.count) {
     case .unchanged, .updated:
       break
 
@@ -1779,31 +2038,46 @@ private final class MenuBarItemVisibilityController {
       return
 
     case .failed:
+      // Stay in hiding mode (leaving Live Activity item suppression active) so the next trigger can recover if
+      // MenuBarAgent's preferences become writable again.
       Log.error("Failed to place spacer status items (unable to write MenuBarAgent positions).")
-      removeSpacerStatusItems()
+
+      session.removeSpacerStatusItems()
+      session.appliedLayout = nil
 
       boundaryStatusItem.length = NSStatusItem.variableLength
-      self.appliedLayout = nil
 
       return
     }
 
-    placeSpacerStatusItems(lengths: solution.spacerLengths)
+    session.reconcileSpacerStatusItems(lengths: layout.statusItemLengths.spacers)
+    session.appliedLayout = layout
 
-    self.appliedLayout = AppliedLayout(
-      statusItemLengths: solution.statusItemLengths,
-      displays: zip(menuBarLayouts, solution.displayOutcomes).map { menuBarLayout, outcome in
-        AppliedLayout.Display(
-          name: menuBarLayout.screen.localizedName,
-          isPrioritized: menuBarLayout.screen == prioritizedScreen,
-          visibleStatusItemsMinX: Int(menuBarLayout.visibleStatusItemsMinX),
-          outcome: outcome
-        )
-      }
+    for (statusItem, width) in zip(ownStatusItems, layout.statusItemLengths.rightToLeft) {
+      setWindowWidth(of: statusItem, to: CGFloat(width))
+    }
+  }
+
+  private func setSpacerStatusItemPositions(count: Int) -> MenuBarAgentPositionStore.PositionUpdateResult {
+    return MenuBarAgentPositionStore.setPositions(
+      ofStatusItemsWithAutosaveNames: (0..<count).map(Self.spacerStatusItemAutosaveName),
+      leftOfStatusItemWithAutosaveName: Self.boundaryStatusItemAutosaveName,
+      replacingAutosaveNamePrefix: Self.spacerStatusItemAutosaveNamePrefix,
+      maximumIncrement: Self.maximumPositionIncrement
     )
+  }
 
-    for (statusItem, length) in zip(statusItems, solution.statusItemLengths) {
-      setLength(of: statusItem, to: CGFloat(length))
+  private func setWindowWidth(of statusItem: NSStatusItem, to width: CGFloat) {
+    // Avoid unnecessary length changes, as each one triggers MenuBarAgent to re-lay out the menu bar windows.
+    if let currentWidth = statusItem.button?.window?.frame.width, abs(currentWidth - width) < Self.widthMatchTolerance {
+      return
+    }
+
+    statusItem.length = width
+
+    // Compensate for button padding so the window is exactly as wide as requested.
+    if let windowWidth = statusItem.button?.window?.frame.width, windowWidth > width {
+      statusItem.length -= windowWidth - width
     }
   }
 
@@ -1814,57 +2088,46 @@ private final class MenuBarItemVisibilityController {
     showMenuBarItems()
   }
 
-  private func placeSpacerStatusItems(lengths: [Int]) {
-    let count = lengths.count
+  private func startLiveActivitySuppression() -> HidingSession.LiveActivitySuppression {
+    // Holding an unrestricted `MBAssessmentModeAssertion` suppresses Live Activity items such as "System & App
+    // Protection Override" on every display, including notched displays where spacers cannot hide them. The AV Controls
+    // Live Activity (camera/mic/screen recording) item stays visible during an assertion, so right-of-notch Live
+    // Activity item reservation is still needed.
+    return .activating(
+      Task { [weak self] in
+        guard let menuBarClientCoreFramework = self?.menuBarClientCoreFramework else {
+          return
+        }
 
-    while spacerStatusItems.count > count, let spacerStatusItem = spacerStatusItems.popLast() {
-      NSStatusBar.system.removeStatusItem(spacerStatusItem)
-    }
+        do {
+          let assertion = try await menuBarClientCoreFramework.activateUnrestrictedAssessmentMode()
 
-    while spacerStatusItems.count < count {
-      let index = spacerStatusItems.count
+          guard let hidingSession = self?.hidingSession else {
+            assertion.invalidate()
+            return
+          }
 
-      let spacerStatusItem = NSStatusBar.system.statusItem(withLength: CGFloat(lengths[index]))
-      spacerStatusItem.autosaveName = Self.spacerStatusItemAutosaveName(index: index)
-      spacerStatusItem.behavior = .terminationOnRemoval
-      spacerStatusItem.button?.isEnabled = false
+          hidingSession.liveActivitySuppression = .active(assertion)
 
-      self.spacerStatusItems.append(spacerStatusItem)
-    }
-  }
+        } catch is CancellationError {
+          return
 
-  private func setMenuBarItemPositions(spacerCount: Int) -> MenuBarAgentPositionStore.PositionUpdateResult {
-    return MenuBarAgentPositionStore.setPositions(
-      of: (0..<spacerCount).map { .statusItem(autosaveName: Self.spacerStatusItemAutosaveName(index: $0)) },
-      leftOf: Self.boundaryMenuBarItem,
-      replacingStatusItemsWithAutosaveNamePrefix: Self.spacerStatusItemAutosaveNamePrefix,
-      keepingRightOfReference: [.privacyIndicator],
-      maximumIncrement: Self.maximumPositionIncrement
+        } catch {
+          guard let hidingSession = self?.hidingSession else {
+            return
+          }
+
+          Log.error("Failed to suppress Live Activity items: \(error.localizedDescription)")
+
+          hidingSession.liveActivitySuppression = .failed(error.localizedDescription)
+        }
+      }
     )
   }
 
-  private func setLength(of statusItem: NSStatusItem, to length: CGFloat) {
-    // Avoid unnecessary length changes, as each one triggers MenuBarAgent to re-lay out the menu bar windows.
-    if let currentWidth = statusItem.button?.window?.frame.width,
-      abs(currentWidth - length) < Self.widthMatchTolerance
-    {
-      return
-    }
-
-    statusItem.length = length
-
-    // Compensate for button padding so the window is exactly as wide as requested.
-    if let windowWidth = statusItem.button?.window?.frame.width, windowWidth > length {
-      statusItem.length -= windowWidth - length
-    }
-  }
-
-  private func removeSpacerStatusItems() {
-    for spacerStatusItem in spacerStatusItems {
-      NSStatusBar.system.removeStatusItem(spacerStatusItem)
-    }
-
-    self.spacerStatusItems.removeAll()
+  private func endHidingSession() {
+    hidingSession?.invalidate()
+    self.hidingSession = nil
   }
 
   private static func spacerStatusItemAutosaveName(index: Int) -> String {
