@@ -598,8 +598,9 @@ defaults_write com.apple.assistant.support "Search Queries Data Sharing Status" 
 
 defaults_write com.apple.bird com.apple.clouddocs.unshared.moveOut.suppress -bool true # Suppress warnings when moving files out of iCloud Drive
 
-defaults_write --currentHost com.apple.controlcenter NowPlaying -int 8 # Hide Now Playing in Menu Bar
-defaults_write --currentHost com.apple.controlcenter WiFi -int 8       # Hide Wi-Fi in Menu Bar
+defaults_write --currentHost com.apple.controlcenter NowPlaying -int 8         # Hide Now Playing in Menu Bar
+defaults_write --currentHost com.apple.controlcenter WiFi -int 8               # Hide Wi-Fi in Menu Bar
+defaults_write com.apple.controlcenter RemoteLiveActivitiesEnabled -bool false # Turn off "Allow Live Activities from iPhone"
 
 defaults_write com.apple.dock autohide-time-modifier -float 0.15 # Increase Dock show/hide animation speed
 defaults_write com.apple.dock mineffect -string "scale"          # Set minimize/maximize window effect to "scale"
