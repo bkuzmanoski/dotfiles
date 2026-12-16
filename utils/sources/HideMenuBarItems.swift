@@ -6,6 +6,7 @@ import System
 
 private enum Configuration {
   static let subsystem = "industries.britown.HideMenuBarItems"
+  static let shouldSuppressLiveActivityItems = true
 }
 
 private extension NSScreen {
@@ -1545,11 +1546,11 @@ private final class MenuBarItemVisibilityController {
     }
 
     var spacerStatusItems: [NSStatusItem] = []
-    var liveActivitySuppression: LiveActivitySuppression
+    var liveActivitySuppression: LiveActivitySuppression?
     var appliedLayout: StatusItemLayout?
     var pendingLayoutUpdate: (task: Task<Void, Never>, request: LayoutUpdateRequest)?
 
-    init(liveActivitySuppression: LiveActivitySuppression) {
+    init(liveActivitySuppression: LiveActivitySuppression?) {
       self.liveActivitySuppression = liveActivitySuppression
     }
 
@@ -1582,7 +1583,7 @@ private final class MenuBarItemVisibilityController {
       switch liveActivitySuppression {
       case .activating(let task): task.cancel()
       case .active(let assertion): assertion.invalidate()
-      case .failed: break
+      case .failed, nil: break
       }
 
       removeSpacerStatusItems()
@@ -1628,7 +1629,7 @@ private final class MenuBarItemVisibilityController {
 
   private let startDate = Date.now
   private let skyLightFramework: SkyLightFramework
-  private let menuBarClientCoreFramework: MenuBarClientCoreFramework
+  private let menuBarClientCoreFramework: MenuBarClientCoreFramework?
   private let overflowMonitor: MenuBarAgentOverflowMonitor
   private let boundaryStatusItem: NSStatusItem
   private var hidingSession: HidingSession?
@@ -1636,7 +1637,7 @@ private final class MenuBarItemVisibilityController {
 
   private var ownStatusItems: [NSStatusItem] { [boundaryStatusItem] + (hidingSession?.spacerStatusItems ?? []) }
 
-  init() throws {
+  init(shouldSuppressLiveActivityItems: Bool) throws {
     guard
       NSApplication.shared.userInterfaceLayoutDirection == .leftToRight,
       Locale.preferredLanguages.first.map({
@@ -1650,7 +1651,7 @@ private final class MenuBarItemVisibilityController {
     try MenuBarAgentPositionStore.ensureAccessible()
 
     let skyLightFramework = try SkyLightFramework()
-    let menuBarClientCoreFramework = try MenuBarClientCoreFramework()
+    let menuBarClientCoreFramework = shouldSuppressLiveActivityItems ? try MenuBarClientCoreFramework() : nil
     let positionStoreChanges = try MenuBarAgentPositionStore.changes()
     let overflowMonitor = MenuBarAgentOverflowMonitor()
 
@@ -1777,7 +1778,10 @@ private final class MenuBarItemVisibilityController {
       ofStatusItemsWithAutosaveNames: ownStatusItems.compactMap(\.autosaveName)
     )
     let isHiding = hidingSession != nil
-    let liveActivitySuppressionDescription = hidingSession?.liveActivitySuppression.diagnosticDescription ?? "inactive"
+    let liveActivitySuppressionDescription =
+      menuBarClientCoreFramework == nil
+      ? "disabled"
+      : (hidingSession?.liveActivitySuppression?.diagnosticDescription ?? "inactive")
     let appliedLayout = hidingSession?.appliedLayout
     let targetLengths = appliedLayout?.statusItemLengths.rightToLeft ?? []
 
@@ -2088,7 +2092,11 @@ private final class MenuBarItemVisibilityController {
     showMenuBarItems()
   }
 
-  private func startLiveActivitySuppression() -> HidingSession.LiveActivitySuppression {
+  private func startLiveActivitySuppression() -> HidingSession.LiveActivitySuppression? {
+    guard menuBarClientCoreFramework != nil else {
+      return nil
+    }
+
     // Holding an unrestricted `MBAssessmentModeAssertion` suppresses Live Activity items such as "System & App
     // Protection Override" on every display, including notched displays where spacers cannot hide them. The AV Controls
     // Live Activity (camera/mic/screen recording) item stays visible during an assertion, so right-of-notch Live
@@ -2143,7 +2151,9 @@ private final class AppDelegate: NSObject, AgentDelegate {
     AXUIElement.setGlobalMessagingTimeout(seconds: 0.5)
 
     do {
-      self.menuBarItemVisibilityController = try MenuBarItemVisibilityController()
+      self.menuBarItemVisibilityController = try MenuBarItemVisibilityController(
+        shouldSuppressLiveActivityItems: Configuration.shouldSuppressLiveActivityItems
+      )
     } catch {
       Log.error(error.localizedDescription)
       exit(EXIT_FAILURE)
