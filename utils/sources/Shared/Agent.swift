@@ -1,10 +1,11 @@
-// Shared: Log ProcessSignals SingleInstanceLock
+// Shared: FileDescriptor Log ProcessSignals SingleInstanceLock
 
 import AppKit
 import System
 
-protocol AgentIPCCommand: RawRepresentable<String>, CaseIterable, Sendable {
+protocol AgentIPCCommand: RawRepresentable<String>, CaseIterable, Equatable, Sendable {
   static var printLog: Self { get }
+  static var quit: Self { get }
 }
 
 @MainActor
@@ -23,21 +24,38 @@ enum Agent {
     activationPolicy: NSApplication.ActivationPolicy,
     makeDelegate: () -> Delegate
   ) -> Never {
+    // Validate arguments before taking the lock so a malformed command doesn't launch a new instance.
+    let ipcCommand = parseIPCCommand(Delegate.IPCCommand.self)
+
     let singleInstanceLock: SingleInstanceLock
 
     do {
       singleInstanceLock = try SingleInstanceLock(path: temporaryFilePath(subsystem: subsystem, pathExtension: "lock"))
 
     } catch SingleInstanceLock.Error.instanceAlreadyRunning {
-      sendIPCCommand(Delegate.IPCCommand.self, subsystem: subsystem)
+      guard let ipcCommand else {
+        FileDescriptor.standardError.writeLine("Already running.\n\n\(usageDescription(for: Delegate.IPCCommand.self))")
+        exit(EX_USAGE)
+      }
+
+      sendIPCCommand(ipcCommand, subsystem: subsystem)
 
     } catch {
-      Log.error(error.localizedDescription)
+      FileDescriptor.standardError.writeLine(error.localizedDescription)
       exit(EXIT_FAILURE)
     }
 
-    if CommandLine.arguments.dropFirst().first?.lowercased() == Delegate.IPCCommand.printLog.rawValue {
+    switch ipcCommand {
+    case .printLog:
       printLogFile(subsystem: subsystem, isRunning: false)
+
+    case .quit:
+      FileDescriptor.standardError.writeLine("Not running.")
+      exit(EXIT_SUCCESS)
+
+    default:
+      // Any other command (e.g. `toggle`) launches a new instance; the Raycast toggle scripts rely on this.
+      break
     }
 
     if isatty(FileDescriptor.standardOutput.rawValue) == 0 {
@@ -96,30 +114,30 @@ enum Agent {
     }
   }
 
-  private static func sendIPCCommand<IPCCommand: AgentIPCCommand>(
-    _ ipcCommandType: IPCCommand.Type,
-    subsystem: String
-  ) -> Never {
+  private static func parseIPCCommand<IPCCommand: AgentIPCCommand>(_ ipcCommandType: IPCCommand.Type) -> IPCCommand? {
     let arguments = CommandLine.arguments.dropFirst()
 
-    lazy var usageDescription =
-      "Usage: \(ProcessInfo.processInfo.processName) [\(IPCCommand.allCases.map(\.rawValue).joined(separator: "|"))]"
-
     guard let argument = arguments.first else {
-      Log.error("Already running.\n\n\(usageDescription)")
-      exit(EX_USAGE)
+      return nil
     }
 
     guard arguments.dropFirst().isEmpty else {
-      Log.error("Too many arguments.\n\n\(usageDescription)")
+      FileDescriptor.standardError.writeLine("Too many arguments.\n\n\(usageDescription(for: ipcCommandType))")
       exit(EX_USAGE)
     }
 
     guard let ipcCommand = IPCCommand(rawValue: argument.lowercased()) else {
-      Log.error("Unknown command.\n\n\(usageDescription)")
+      FileDescriptor.standardError.writeLine("Unknown command.\n\n\(usageDescription(for: ipcCommandType))")
       exit(EX_USAGE)
     }
 
+    return ipcCommand
+  }
+
+  private static func sendIPCCommand<IPCCommand: AgentIPCCommand>(
+    _ ipcCommand: IPCCommand,
+    subsystem: String
+  ) -> Never {
     DistributedNotificationCenter.default().postNotificationName(
       notificationName(subsystem: subsystem),
       object: nil,
@@ -139,30 +157,35 @@ enum Agent {
     let logFilePath = temporaryFilePath(subsystem: subsystem, pathExtension: "log")
 
     guard FileManager.default.fileExists(atPath: logFilePath.string) else {
-      Log.error("Log file does not exist.")
+      FileDescriptor.standardError.writeLine("Log file does not exist.")
       exit(EX_NOINPUT)
     }
 
     if !isRunning {
-      print("Not running. Showing log from the last launch.\n")
+      FileDescriptor.standardError.writeLine("Not running. Showing log from the last launch.\n")
     }
 
-    print("Log file path: \(logFilePath)\n")
+    FileDescriptor.standardError.writeLine("Log file path: \(logFilePath)\n")
 
     do {
       let logContents = try String(contentsOfFile: logFilePath.string, encoding: .utf8)
 
       if logContents.isEmpty {
-        print("<EMPTY>")
+        FileDescriptor.standardError.writeLine("<EMPTY>")
       } else {
-        print(logContents)
+        _ = try? FileDescriptor.standardOutput.writeAll(logContents.utf8)
       }
     } catch {
-      Log.error("Failed to read log file: \(error.localizedDescription)")
+      FileDescriptor.standardError.writeLine("Failed to read log file: \(error.localizedDescription)")
       exit(EXIT_FAILURE)
     }
 
     exit(EXIT_SUCCESS)
+  }
+
+  private static func usageDescription<IPCCommand: AgentIPCCommand>(for ipcCommandType: IPCCommand.Type) -> String {
+    let ipcCommandNames = ipcCommandType.allCases.map(\.rawValue).joined(separator: "|")
+    return "Usage: \(ProcessInfo.processInfo.processName) [\(ipcCommandNames)]"
   }
 
   private static func notificationName(subsystem: String) -> Notification.Name {

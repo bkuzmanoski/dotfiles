@@ -1,6 +1,7 @@
-// Shared: Log
+// Shared: FileDescriptor
 
 import Foundation
+import System
 
 enum CommandLineOptionsError: Error {
   case helpRequested
@@ -24,7 +25,7 @@ extension ParsableCommandLineOptions {
         exit(EXIT_SUCCESS)
 
       case .invalidUsage(let message):
-        Log.error("Error: \(message)\n\n\(usageDescription)")
+        FileDescriptor.standardError.writeLine("Error: \(message)\n\n\(usageDescription)")
         exit(EX_USAGE)
       }
     }

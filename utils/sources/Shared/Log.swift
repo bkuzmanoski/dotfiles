@@ -1,3 +1,5 @@
+// Shared: FileDescriptor
+
 import Foundation
 import Synchronization
 import System
@@ -63,14 +65,14 @@ enum Log {
   }
 
   private static func write(_ message: String, to fileDescriptor: FileDescriptor) {
-    _ = try? fileDescriptor.writeAll(line(for: message).utf8)
+    fileDescriptor.writeLine(formattedMessage(for: message))
   }
 
-  private static func line(for message: String) -> String {
+  private static func formattedMessage(for message: String) -> String {
     guard let timestampStyle else {
-      return "\(message)\n"
+      return message
     }
 
-    return "[\(Date.now.formatted(timestampStyle))] \(message)\n"
+    return "[\(Date.now.formatted(timestampStyle))] \(message)"
   }
 }
