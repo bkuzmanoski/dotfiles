@@ -1,4 +1,4 @@
-// Shared: Accessibility Log
+// Shared: Log Permission
 
 import AppKit
 
@@ -49,16 +49,16 @@ final class EventTap {
   private var restoreTriggersObservationTask: Task<Void, Never>?
 
   convenience init(location: CGEventTapLocation, filtering eventTypes: [CGEventType]) throws {
+    try Permission.systemAndAppProtectionOverride.ensureGranted()
     try self.init(location: location, options: .defaultTap, eventTypes: eventTypes)
   }
 
   convenience init(location: CGEventTapLocation, observing eventTypes: [CGEventType]) throws {
+    try Permission.inputMonitoring.ensureGranted()
     try self.init(location: location, options: .listenOnly, eventTypes: eventTypes)
   }
 
   private init(location: CGEventTapLocation, options: CGEventTapOptions, eventTypes: [CGEventType]) throws {
-    try AccessibilityPermission.ensureGranted()
-
     self.location = location
     self.options = options
     self.eventMask = CGEventMask(eventTypes.reduce(0) { $0 | (1 << $1.rawValue) })

@@ -1,5 +1,5 @@
-// Shared: Accessibility Agent CGError Duration EventTap Log NSRunningApplication ScreenCapturePermission
-// Shared: SkyLightFramework WindowInfo WindowManagerOverlay
+// Shared: Accessibility Agent CGError Duration EventTap Log NSRunningApplication Permission SkyLightFramework
+// Shared: WindowInfo WindowManagerOverlay
 
 import AppKit
 
@@ -298,8 +298,10 @@ private final class FocusManager {
     exemptBundleIdentifiers: Set<String>,
     focusableFloatingWindows: Set<WindowIdentity>
   ) throws {
+    try Permission.systemAndAppProtectionOverride.ensureGranted()
+
     if !focusableFloatingWindows.isEmpty {
-      try ScreenCapturePermission.ensureGranted()
+      try Permission.screenAndSystemAudioRecording.ensureGranted()
     }
 
     self.hoverDelay = hoverDelay
@@ -393,8 +395,9 @@ private final class FocusManager {
       """
       Diagnostic report:
         Started: \(startDate.formatted(.dateTime))
-        Accessibility permission: \(AccessibilityPermission.isGranted)
-        Screen capture permission: \(ScreenCapturePermission.isGranted)
+        \(Permission.systemAndAppProtectionOverride.diagnosticLine)
+        \(Permission.inputMonitoring.diagnosticLine)
+        \(Permission.screenAndSystemAudioRecording.diagnosticLine)
         Enabled: \(isEnabled)
         Event tap active: \(eventTap.isActive)
         Event tap Mach port valid: \(eventTap.isMachPortValid)

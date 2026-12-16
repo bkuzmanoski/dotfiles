@@ -1,4 +1,4 @@
-// Shared: Comparable EventTap Log NSScreen ScreenCapturePermission SingleInstanceLock SkyLightFramework Spaces
+// Shared: Comparable EventTap Log NSScreen Permission SingleInstanceLock SkyLightFramework Spaces
 
 import ScreenCaptureKit
 import System
@@ -954,7 +954,7 @@ private final class MeasurementSession {
     style measurementStyle: MeasurementStyle,
     spanMeasurementRGBDifferenceThreshold: Int
   ) throws {
-    try ScreenCapturePermission.ensureGranted()
+    try Permission.screenAndSystemAudioRecording.ensureGranted()
 
     let skyLightFramework = try SkyLightFramework()
     let eventTap = try EventTap(location: .cghidEventTap, filtering: [.flagsChanged])

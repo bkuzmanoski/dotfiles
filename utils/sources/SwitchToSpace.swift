@@ -1,4 +1,4 @@
-// Shared: Accessibility Agent CGEvent Comparable Log NSScreen SkyLightFramework Spaces WindowManagerOverlay
+// Shared: Agent CGEvent Comparable Log NSScreen Permission SkyLightFramework Spaces WindowManagerOverlay
 
 import AppKit
 
@@ -165,7 +165,7 @@ private final class SpaceSwitcher {
   }
 
   init() throws {
-    try AccessibilityPermission.ensureGranted()
+    try Permission.systemAndAppProtectionOverride.ensureGranted()
 
     self.skyLightFramework = try SkyLightFramework()
 
@@ -219,7 +219,7 @@ private final class SpaceSwitcher {
       """
       Diagnostic report:
         Started: \(startDate.formatted(.dateTime))
-        Accessibility permission: \(AccessibilityPermission.isGranted)
+        \(Permission.systemAndAppProtectionOverride.diagnosticLine)
         Space switch in progress: \(spaceSwitchTask != nil)
         Scroll direction: \(scrollDirection)
         Timeouts: \(timeoutCount)

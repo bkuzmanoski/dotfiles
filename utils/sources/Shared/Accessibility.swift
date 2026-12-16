@@ -4,26 +4,6 @@ import AppKit
 @_silgen_name("_AXUIElementGetWindow")
 func _AXUIElementGetWindow(_ element: AXUIElement, _ windowID: UnsafeMutablePointer<CGWindowID>) -> AXError
 
-enum AccessibilityPermission {
-  enum Error: Swift.Error, LocalizedError {
-    case notGranted
-
-    var errorDescription: String? {
-      switch self {
-      case .notGranted: "Accessibility permission not granted."
-      }
-    }
-  }
-
-  static var isGranted: Bool { AXIsProcessTrustedWithOptions(nil) }
-
-  static func ensureGranted() throws {
-    guard isGranted else {
-      throw Error.notGranted
-    }
-  }
-}
-
 extension AXUIElement {
   enum Error: Swift.Error, LocalizedError {
     case typeMismatch

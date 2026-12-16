@@ -504,8 +504,8 @@ struct SkyLightFramework: Sendable {
 
   // Captures the on-screen windows in `rect` (global display coordinates, top-left origin) except `excludedWindowIDs`,
   // the way NSColorSampler does, preserving extended-range (HDR) values. ColorSampler also passes
-  // `kSLSCaptureDisablePrompting`, which only works with its private TCC entitlement; without it the regular screen
-  // capture permission applies. Blocks until the window server responds, so call it off the main thread.
+  // `kSLSCaptureDisablePrompting`, which only works with its private TCC entitlement; without it the regular Screen &
+  // System Audio Recording permission applies. Blocks until the window server responds, so call it off the main thread.
   func captureScreen(
     in rect: CGRect,
     excludingWindows excludedWindowIDs: Set<CGWindowID> = [],

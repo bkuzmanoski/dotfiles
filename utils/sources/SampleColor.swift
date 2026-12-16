@@ -1,5 +1,5 @@
-// Shared: CommandLineOptions Comparable Duration FixedPointFormatStyle Log NSScreen ScreenCapturePermission
-// Shared: SkyLightFramework WindowInfo
+// Shared: CommandLineOptions Comparable Duration FixedPointFormatStyle Log NSScreen Permission SkyLightFramework
+// Shared: WindowInfo
 
 import AppKit
 
@@ -565,8 +565,8 @@ private final class LiveColorPreview {
   func stop() async {
     endSession()
 
-    // Exiting while a capture is in progress, or immediately after one, causes macOS to show an erroneous screen
-    // recording permission prompt.
+    // Exiting while a capture is in progress, or immediately after one, causes macOS to show an erroneous prompt asking
+    // to let the responsible app "bypass the system private window picker".
     await captureTask?.value
 
     if let lastCaptureEndTime {
@@ -917,7 +917,8 @@ enum SampleColor {
     let application = NSApplication.shared
     application.setActivationPolicy(.accessory)
 
-    let liveColorPreview = ScreenCapturePermission.isGranted ? LiveColorPreview(format: options.format) : nil
+    let liveColorPreview =
+      Permission.screenAndSystemAudioRecording.isGranted ? LiveColorPreview(format: options.format) : nil
 
     NSColorSampler().show { [format = options.format] color in
       let exitCode = output(color, format: format)

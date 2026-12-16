@@ -1,4 +1,4 @@
-// Shared: Accessibility Agent Comparable FileWatcher Log PrivateFramework ProcessLineStream RunningProcess
+// Shared: Accessibility Agent Comparable FileWatcher Log Permission PrivateFramework ProcessLineStream RunningProcess
 // Shared: SkyLightFramework Spaces
 
 import AppKit
@@ -1646,7 +1646,7 @@ private final class MenuBarItemVisibilityController {
       throw Error.rightToLeftLayoutUnsupported
     }
 
-    try AccessibilityPermission.ensureGranted()
+    try Permission.systemAndAppProtectionOverride.ensureGranted()
     try MenuBarAgentPositionStore.ensureAccessible()
 
     let skyLightFramework = try SkyLightFramework()

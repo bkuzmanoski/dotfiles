@@ -1,5 +1,5 @@
-// Shared: Accessibility Agent AudioDevice CGEvent Comparable DefaultAudioDeviceObserver Duration EventTap Log
-// Shared: MachTimebase OSStatus
+// Shared: Agent AudioDevice CGEvent Comparable DefaultAudioDeviceObserver Duration EventTap Log MachTimebase OSStatus
+// Shared: Permission
 
 import AVFAudio
 import AppKit
@@ -1831,7 +1831,7 @@ private final class ClickSoundController {
       """
       Diagnostic report:
         Started: \(startDate.formatted(.dateTime))
-        Accessibility permission: \(AccessibilityPermission.isGranted)
+        \(Permission.inputMonitoring.diagnosticLine)
         Enabled: \(isEnabled)
         Event tap active: \(eventTap.isActive)
         Event tap Mach port valid: \(eventTap.isMachPortValid)

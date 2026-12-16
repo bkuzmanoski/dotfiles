@@ -1,4 +1,4 @@
-// Shared: Accessibility Agent CGEvent EventTap Log
+// Shared: Agent CGEvent EventTap Log Permission
 
 import AppKit
 import Carbon.HIToolbox
@@ -41,7 +41,7 @@ private final class HotkeyManager {
       """
       Diagnostic report:
         Started: \(startDate.formatted(.dateTime))
-        Accessibility permission: \(AccessibilityPermission.isGranted)
+        \(Permission.systemAndAppProtectionOverride.diagnosticLine)
         Event tap active: \(eventTap.isActive)
         Event tap Mach port valid: \(eventTap.isMachPortValid)
         Active hotkeys: \(activeHotkeys.count)

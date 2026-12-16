@@ -1,4 +1,4 @@
-// Shared: Accessibility Agent CGEvent EventTap Log
+// Shared: Accessibility Agent CGEvent EventTap Log Permission
 
 import AppKit
 
@@ -60,7 +60,7 @@ private final class AppMenu {
   }
 
   static func popUp(at location: NSPoint, minimumWidth: CGFloat? = nil) throws {
-    try AccessibilityPermission.ensureGranted()
+    try Permission.systemAndAppProtectionOverride.ensureGranted()
 
     guard let application = NSWorkspace.shared.menuBarOwningApplication else {
       return
@@ -316,7 +316,7 @@ private final class AppDelegate: NSObject, AgentDelegate {
       """
       Diagnostic report:
         Started: \(startDate.formatted(.dateTime))
-        Accessibility permission: \(AccessibilityPermission.isGranted)
+        \(Permission.systemAndAppProtectionOverride.diagnosticLine)
         Event tap active: \(eventTap.map { "\($0.isActive)" } ?? "<none>")
         Event tap Mach port valid: \(eventTap.map { "\($0.isMachPortValid)" } ?? "<none>")
       """
