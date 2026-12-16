@@ -40,7 +40,7 @@ enum Permission {
     }
   }
 
-  var diagnosticLine: String { "\(name) permission: \(isGranted)" }
+  var diagnosticLine: String { "\(name) permission: \(isGranted ? "Granted" : "Not granted")" }
 
   func ensureGranted() throws {
     guard isGranted else {
