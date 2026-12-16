@@ -599,7 +599,7 @@ private enum MenuBarAgentLayoutInspector {
   private static let overflowIndicatorAXIdentifierPrefix = "menu-bar-overflow-indicator"
   private static let liveActivityAXSubrole = "AXLiveActivity"
 
-  // MenuBarAgent updates its accessibility tree atomically, typically 100–200ms after a layout change, without posting
+  // MenuBarAgent updates its accessibility tree atomically, typically 100–200 ms after a layout change, without posting
   // a notification. Removed menu bar items may remain in the tree temporarily with stale frames.
   private static let layoutPollInterval: Duration = .milliseconds(50)
   private static let layoutSettleTimeout: Duration = .seconds(2)
@@ -903,13 +903,13 @@ private enum MenuBarAgentLayoutInspector {
   // Overflowing status items collapse behind the `«` overflow indicator with their right edge inside the indicator's
   // horizontal bounds.
   private static func isOverflowing(_ frame: CGRect, overflowIndicatorFrames: [CGRect]) -> Bool {
-    // Allow 1pt beyond the right edge to account for rounding differences.
+    // Allow 1 pt beyond the right edge to account for rounding differences.
     return overflowIndicatorFrames.contains { frame.maxX > $0.minX && frame.maxX <= $0.maxX + 1 }
   }
 
-  // Measures the span of Live Activity items, including MenuBarAgent's ~16pt spacing between them. Excludes the gap
-  // after the rightmost Live Activity item, which MenuBarAgent increases from 8pt to 40pt when status items overflow or
-  // are dropped.
+  // Measures the span of Live Activity items, including MenuBarAgent's ~16 pt spacing between them. Excludes the gap
+  // after the rightmost Live Activity item, which MenuBarAgent increases from 8 pt to 40 pt when status items overflow
+  // or are dropped.
   private static func liveActivitiesSpan(from liveActivityFrames: [CGRect]) -> CGFloat {
     guard
       let minX = liveActivityFrames.map(\.minX).min(),
@@ -1051,17 +1051,17 @@ private enum StatusItemLengthSolver {
   // lower tolerance).
   private static let defaultVisibleStatusItemsShiftTolerance = 60
   private static let fallbackShiftTolerances = [40, 10, 0]
-  // AppKit adds ~16pt of button padding to each status item window; staying above that prevents padding compensation
+  // AppKit adds ~16 pt of button padding to each status item window; staying above that prevents padding compensation
   // from pushing `NSStatusItem.length` to 0 or negative sentinel values (`variableLength` / `squareLength`).
   private static let minimumStatusItemLength = 20
   // Clearance required between `notchXRange.upperBound` and visible status items beyond a fitting spacer's width:
-  // ~44.5pt beside third-party status items (~20.5pt notch margin + ~24pt reserved for the `«` overflow indicator),
-  // plus ~14.5pt of extra padding MenuBarAgent adds next to Control Center modules (Battery, Control Center, Clock),
-  // totaling 59pt.
+  // ~44.5 pt beside third-party status items (~20.5 pt notch margin + ~24 pt reserved for the `«` overflow indicator),
+  // plus ~14.5 pt of extra padding MenuBarAgent adds next to Control Center modules (Battery, Control Center, Clock),
+  // totaling 59 pt.
   private static let rightOfNotchClearance = 59
-  // When Live Activity items are present on a notched display, MenuBarAgent reserves a 40pt overflow-indicator slot
-  // (15pt + 18pt indicator + 7pt) between them and the next status item even when the `«` overflow indicator is
-  // hidden—16pt wider than the ~24pt overflow-indicator clearance accounted for in `rightOfNotchClearance`.
+  // When Live Activity items are present on a notched display, MenuBarAgent reserves a 40 pt overflow-indicator slot
+  // (15 pt + 18 pt indicator + 7 pt) between them and the next status item even when the `«` overflow indicator is
+  // hidden—16 pt wider than the ~24 pt overflow-indicator clearance accounted for in `rightOfNotchClearance`.
   private static let liveActivitiesOverflowSlotExtraClearance = 16
 
   @concurrent
@@ -1746,7 +1746,7 @@ private final class MenuBarItemVisibilityController {
 
     self.hidingSession = HidingSession(liveActivitySuppression: startLiveActivitySuppression())
 
-    // Measure immediately to avoid waiting ~0.5–0.8s for suppressed Live Activity items to animate out. A temporarily
+    // Measure immediately to avoid waiting ~0.5–0.8 s for suppressed Live Activity items to animate out. A temporarily
     // overestimated reservation on a notched display can reduce app-menu clearance on other displays; if a boundary or
     // spacer status item overflows, the overflow monitor triggers a fresh measurement.
     scheduleLayoutUpdate()
