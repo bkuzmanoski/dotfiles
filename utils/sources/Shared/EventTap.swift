@@ -16,14 +16,23 @@ final class EventTap {
     }
   }
 
+  private enum State {
+    case active(restoreTriggersObservationTask: Task<Void, Never>)
+    case invalidated
+  }
+
   var eventHandler: ((CGEvent) -> Bool)?
   var eventObserver: ((CGEvent) -> Void)?
   var interruptionHandler: (() -> Void)?
 
   var isEnabled = false {
     didSet {
-      if let machPort, CGEvent.tapIsEnabled(tap: machPort) != isEnabled {
-        CGEvent.tapEnable(tap: machPort, enable: isEnabled)
+      guard case .active = state else {
+        return
+      }
+
+      if let tap, CGEvent.tapIsEnabled(tap: tap.machPort) != isEnabled {
+        CGEvent.tapEnable(tap: tap.machPort, enable: isEnabled)
       }
 
       if isEnabled, !isActive {
@@ -32,8 +41,8 @@ final class EventTap {
     }
   }
 
-  var isActive: Bool { machPort.map { CGEvent.tapIsEnabled(tap: $0) } ?? false }
-  var isMachPortValid: Bool { machPort.map { CFMachPortIsValid($0) } ?? false }
+  var isActive: Bool { tap.map { CGEvent.tapIsEnabled(tap: $0.machPort) } ?? false }
+  var isMachPortValid: Bool { tap.map { CFMachPortIsValid($0.machPort) } ?? false }
 
   private static let restoreTriggers: [(center: NotificationCenter, name: Notification.Name)] = [
     (NSWorkspace.shared.notificationCenter, NSWorkspace.screensDidWakeNotification),
@@ -44,9 +53,8 @@ final class EventTap {
   private let location: CGEventTapLocation
   private let options: CGEventTapOptions
   private let eventMask: CGEventMask
-  private var machPort: CFMachPort?
-  private var runLoopSource: CFRunLoopSource?
-  private var restoreTriggersObservationTask: Task<Void, Never>?
+  private var state: State = .invalidated
+  private var tap: (machPort: CFMachPort, runLoopSource: CFRunLoopSource)?
 
   convenience init(location: CGEventTapLocation, filtering eventTypes: [CGEventType]) throws {
     try Permission.systemAndAppProtectionOverride.ensureGranted()
@@ -65,7 +73,7 @@ final class EventTap {
 
     try createTap()
 
-    self.restoreTriggersObservationTask = Task { [weak self] in
+    let restoreTriggersObservationTask = Task { [weak self] in
       await withDiscardingTaskGroup { group in
         for restoreTrigger in Self.restoreTriggers {
           group.addTask {
@@ -76,11 +84,26 @@ final class EventTap {
         }
       }
     }
+
+    self.state = .active(restoreTriggersObservationTask: restoreTriggersObservationTask)
   }
 
   isolated deinit {
-    restoreTriggersObservationTask?.cancel()
+    invalidate()
+  }
+
+  func invalidate() {
+    guard case .active(let restoreTriggersObservationTask) = state else {
+      return
+    }
+
+    restoreTriggersObservationTask.cancel()
     destroyTap()
+
+    self.state = .invalidated
+    self.eventHandler = nil
+    self.eventObserver = nil
+    self.interruptionHandler = nil
   }
 
   private func createTap() throws {
@@ -117,33 +140,39 @@ final class EventTap {
     CGEvent.tapEnable(tap: machPort, enable: isEnabled)
     CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
 
-    self.machPort = machPort
-    self.runLoopSource = runLoopSource
+    self.tap = (machPort: machPort, runLoopSource: runLoopSource)
   }
 
   private func destroyTap() {
-    if let machPort, let runLoopSource {
-      if CGEvent.tapIsEnabled(tap: machPort) {
-        CGEvent.tapEnable(tap: machPort, enable: false)
+    if let tap {
+      if CGEvent.tapIsEnabled(tap: tap.machPort) {
+        CGEvent.tapEnable(tap: tap.machPort, enable: false)
       }
 
-      CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
-      CFMachPortInvalidate(machPort)
+      CFRunLoopRemoveSource(CFRunLoopGetMain(), tap.runLoopSource, .commonModes)
+      CFMachPortInvalidate(tap.machPort)
     }
 
-    self.machPort = nil
-    self.runLoopSource = nil
+    self.tap = nil
   }
 
   private func restoreTapIfNeeded() {
+    guard case .active = state else {
+      return
+    }
+
     if isEnabled, !isActive {
       restoreTap()
     }
   }
 
   private func restoreTap() {
-    if let machPort, CFMachPortIsValid(machPort) {
-      CGEvent.tapEnable(tap: machPort, enable: true)
+    guard case .active = state else {
+      return
+    }
+
+    if let tap, CFMachPortIsValid(tap.machPort) {
+      CGEvent.tapEnable(tap: tap.machPort, enable: true)
 
       if isActive {
         Log.info("Event tap re-enabled.")
@@ -170,10 +199,14 @@ final class EventTap {
   }
 
   private func handleEvent(_ event: CGEvent) -> Bool {
+    guard case .active = state else {
+      return false
+    }
+
     switch event.type {
     case .tapDisabledByTimeout, .tapDisabledByUserInput:
-      if let machPort, isEnabled {
-        CGEvent.tapEnable(tap: machPort, enable: true)
+      if let tap, isEnabled {
+        CGEvent.tapEnable(tap: tap.machPort, enable: true)
       }
 
       if isEnabled, !isActive {

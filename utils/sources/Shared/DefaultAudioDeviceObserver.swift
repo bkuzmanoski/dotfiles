@@ -4,12 +4,13 @@ import Foundation
 
 private extension Task where Success == Void, Failure == Never {
   static func retrying(
-    delays: [Duration],
+    initialDelay: Duration,
+    fallbackDelays: [Duration] = [],
     operation: @escaping @MainActor () async throws -> Void
   ) -> Task<Void, Never> {
-    precondition(!delays.isEmpty, "delays must not be empty")
     return Task { @MainActor in
-      var attemptIndex = 0
+      var delay = initialDelay
+      var remainingFallbackDelays = fallbackDelays[...]
 
       while !Task<Never, Never>.isCancelled {
         do {
@@ -24,12 +25,14 @@ private extension Task where Success == Void, Failure == Never {
         }
 
         do {
-          try await Task<Never, Never>.sleep(for: delays[attemptIndex])
+          try await Task<Never, Never>.sleep(for: delay)
         } catch {
           return
         }
 
-        attemptIndex = min(attemptIndex + 1, delays.count - 1)
+        if let nextDelay = remainingFallbackDelays.popFirst() {
+          delay = nextDelay
+        }
       }
     }
   }
@@ -37,15 +40,50 @@ private extension Task where Success == Void, Failure == Never {
 
 @MainActor
 final class DefaultAudioDeviceObserver {
-  private static let retryDelays: [Duration] = [.seconds(1), .seconds(2), .seconds(5)]
+  private enum State {
+    case active(ActiveState)
+    case invalidated
+  }
+
+  @MainActor
+  private final class ActiveState {
+    let onServiceRestart: (@MainActor () -> Void)?
+    let onFailure: (@MainActor () -> Void)?
+    let onChange: @MainActor (AudioDevice?) throws -> Void
+    var changeObservationTask: Task<Void, Never>?
+    var serviceRestartObservationTask: Task<Void, Never>?
+    var deviceResolutionTask: Task<Void, Never>?
+
+    init(
+      onServiceRestart: (@MainActor () -> Void)?,
+      onFailure: (@MainActor () -> Void)?,
+      onChange: @escaping @MainActor (AudioDevice?) throws -> Void
+    ) {
+      self.onServiceRestart = onServiceRestart
+      self.onFailure = onFailure
+      self.onChange = onChange
+    }
+
+    isolated deinit {
+      cancelTasks()
+    }
+
+    func cancelTasks() {
+      changeObservationTask?.cancel()
+      serviceRestartObservationTask?.cancel()
+      deviceResolutionTask?.cancel()
+
+      self.changeObservationTask = nil
+      self.serviceRestartObservationTask = nil
+      self.deviceResolutionTask = nil
+    }
+  }
+
+  private static let initialRetryDelay: Duration = .seconds(1)
+  private static let fallbackRetryDelays: [Duration] = [.seconds(2), .seconds(5)]
 
   private let kind: AudioDevice.DefaultDeviceKind
-  private let onServiceRestart: (@MainActor () -> Void)?
-  private let onFailure: (@MainActor () -> Void)?
-  private let onChange: @MainActor (AudioDevice?) throws -> Void
-  private var changeObservationTask: Task<Void, Never>?
-  private var serviceRestartObservationTask: Task<Void, Never>?
-  private var resolutionTask: Task<Void, Never>?
+  private var state: State
 
   init(
     kind: AudioDevice.DefaultDeviceKind,
@@ -54,33 +92,38 @@ final class DefaultAudioDeviceObserver {
     onChange: @escaping @MainActor (AudioDevice?) throws -> Void
   ) {
     self.kind = kind
-    self.onServiceRestart = onServiceRestart
-    self.onFailure = onFailure
-    self.onChange = onChange
 
-    startObserving()
+    let activeState = ActiveState(
+      onServiceRestart: onServiceRestart,
+      onFailure: onFailure,
+      onChange: onChange
+    )
+    self.state = .active(activeState)
+
+    startObserving(in: activeState)
   }
 
   isolated deinit {
-    stop()
+    invalidate()
   }
 
-  private func stop() {
-    changeObservationTask?.cancel()
-    serviceRestartObservationTask?.cancel()
-    resolutionTask?.cancel()
+  func invalidate() {
+    guard case .active(let activeState) = state else {
+      return
+    }
 
-    self.changeObservationTask = nil
-    self.serviceRestartObservationTask = nil
-    self.resolutionTask = nil
+    activeState.cancelTasks()
+
+    self.state = .invalidated
   }
 
-  private func startObserving() {
-    stop()
+  private func startObserving(in activeState: ActiveState) {
+    activeState.cancelTasks()
 
-    let kind = kind
-
-    self.changeObservationTask = Task.retrying(delays: Self.retryDelays) { [weak self] in
+    activeState.changeObservationTask = Task.retrying(
+      initialDelay: Self.initialRetryDelay,
+      fallbackDelays: Self.fallbackRetryDelays
+    ) { [weak self, kind] in
       for await _ in try AudioDevice.defaultDeviceChanges(for: kind) {
         guard let self, !Task.isCancelled else {
           return
@@ -90,31 +133,46 @@ final class DefaultAudioDeviceObserver {
       }
     }
 
-    self.serviceRestartObservationTask = Task.retrying(delays: Self.retryDelays) { [weak self] in
+    activeState.serviceRestartObservationTask = Task.retrying(
+      initialDelay: Self.initialRetryDelay,
+      fallbackDelays: Self.fallbackRetryDelays
+    ) { [weak self] in
       for await _ in try AudioDevice.serviceRestarts() {
-        guard let self, !Task.isCancelled else {
+        guard let self, !Task.isCancelled, case .active(let initialState) = state else {
           return
         }
 
-        onServiceRestart?()
-        startObserving()
+        initialState.onServiceRestart?()
+
+        guard case .active(let activeState) = state else {
+          return
+        }
+
+        startObserving(in: activeState)
+
         return
       }
     }
   }
 
   private func resolveDefaultDevice() {
-    resolutionTask?.cancel()
-    self.resolutionTask = Task.retrying(delays: Self.retryDelays) { [weak self] in
-      guard let self else {
+    guard case .active(let activeState) = state else {
+      return
+    }
+
+    activeState.deviceResolutionTask?.cancel()
+    activeState.deviceResolutionTask = Task.retrying(
+      initialDelay: Self.initialRetryDelay,
+      fallbackDelays: Self.fallbackRetryDelays
+    ) { [weak self] in
+      guard let self, case .active(let activeState) = state else {
         return
       }
 
       do {
-        let device = try AudioDevice.defaultDevice(kind)
-        try onChange(device)
+        try activeState.onChange(try AudioDevice.defaultDevice(kind))
       } catch {
-        onFailure?()
+        activeState.onFailure?()
         throw error
       }
     }

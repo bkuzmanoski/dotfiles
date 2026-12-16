@@ -22,19 +22,24 @@ private final class ApplicationManager {
     let task: Task<Void, Never>
   }
 
+  private enum State {
+    case active(defaultAudioDeviceObserver: DefaultAudioDeviceObserver)
+    case invalidated
+  }
+
+  private static var isApplicationRunning: Bool {
+    !NSRunningApplication.runningApplications(withBundleIdentifier: Configuration.applicationBundleIdentifier).isEmpty
+  }
+
   private let startDate = Date.now
+  private var state: State = .invalidated
   private var defaultOutputDevice: AudioDevice?
   private var defaultOutputDeviceName: String?
   private var isTargetDeviceDefaultOutput = false
   private var pendingAction: PendingAction?
-  private var defaultAudioDeviceObserver: DefaultAudioDeviceObserver?
-
-  private var isApplicationRunning: Bool {
-    !NSRunningApplication.runningApplications(withBundleIdentifier: Configuration.applicationBundleIdentifier).isEmpty
-  }
 
   init() {
-    self.defaultAudioDeviceObserver = DefaultAudioDeviceObserver(
+    let defaultAudioDeviceObserver = DefaultAudioDeviceObserver(
       kind: .output,
       onServiceRestart: {
         Log.info("Core Audio service restarted. Resetting default output device observation.")
@@ -47,10 +52,23 @@ private final class ApplicationManager {
         try self?.handleDefaultOutputDeviceChange(defaultOutputDevice)
       }
     )
+
+    self.state = .active(defaultAudioDeviceObserver: defaultAudioDeviceObserver)
   }
 
-  deinit {
-    pendingAction?.task.cancel()
+  isolated deinit {
+    invalidate()
+  }
+
+  func invalidate() {
+    guard case .active(let defaultAudioDeviceObserver) = state else {
+      return
+    }
+
+    defaultAudioDeviceObserver.invalidate()
+    cancelPendingAction()
+
+    self.state = .invalidated
   }
 
   func logDiagnosticReport() {
@@ -60,7 +78,7 @@ private final class ApplicationManager {
         Started: \(startDate.formatted(.dateTime))
         Default output device: \(defaultOutputDevice.map { "\(defaultOutputDeviceName ?? "<unknown>") (\($0.id))" } ?? "<none>")
         Target device is default output: \(isTargetDeviceDefaultOutput)
-        Application running: \(isApplicationRunning)
+        Application running: \(Self.isApplicationRunning)
         Pending action: \(pendingAction.map { "\($0.action)" } ?? "<none>")
       """
     )
@@ -100,13 +118,13 @@ private final class ApplicationManager {
           return
         }
 
-        guard let self, !Task.isCancelled else {
+        guard !Task.isCancelled, self != nil else {
           return
         }
 
-        self.pendingAction = nil
+        self?.pendingAction = nil
 
-        await perform(action)
+        await Self.perform(action)
       }
     )
   }
@@ -121,14 +139,14 @@ private final class ApplicationManager {
     self.pendingAction = nil
   }
 
-  private func perform(_ action: Action) async {
+  private static func perform(_ action: Action) async {
     switch action {
     case .launch: await launchApplication()
     case .quit: quitApplication()
     }
   }
 
-  private func launchApplication() async {
+  private static func launchApplication() async {
     guard !isApplicationRunning else {
       return
     }
@@ -152,7 +170,7 @@ private final class ApplicationManager {
     }
   }
 
-  private func quitApplication() {
+  private static func quitApplication() {
     for application in NSRunningApplication.runningApplications(
       withBundleIdentifier: Configuration.applicationBundleIdentifier
     ) where !application.terminate() {
@@ -170,6 +188,9 @@ private final class AppDelegate: NSObject, AgentDelegate {
   }
 
   func applicationWillTerminate(_ notification: Notification) {
+    // Tear down synchronously before exit as an in-flight observation task can retain the manager past `= nil` and
+    // defer `deinit`.
+    applicationManager?.invalidate()
     self.applicationManager = nil
   }
 

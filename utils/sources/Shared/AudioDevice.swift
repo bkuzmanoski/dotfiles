@@ -3,7 +3,7 @@
 import CoreAudio
 import Foundation
 
-struct AudioDevice: Equatable, Sendable {
+struct AudioDevice: Hashable, Sendable {
   enum DefaultDeviceKind: CustomStringConvertible {
     case input
     case output
@@ -74,8 +74,6 @@ struct AudioDevice: Equatable, Sendable {
       return deviceID.map { " for device '\($0)'" } ?? ""
     }
   }
-
-  private static let systemObjectID = AudioObjectID(kAudioObjectSystemObject)
 
   let id: AudioDeviceID
 
@@ -171,6 +169,8 @@ struct AudioDevice: Equatable, Sendable {
       return minimumFrameSize...maximumFrameSize
     }
   }
+
+  private static let systemObjectID = AudioObjectID(kAudioObjectSystemObject)
 
   static func defaultDevice(_ kind: DefaultDeviceKind) throws(Error) -> AudioDevice? {
     var deviceID = kAudioDeviceUnknown
