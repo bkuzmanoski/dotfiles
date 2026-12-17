@@ -32,11 +32,13 @@ function print_usage() {
 
 		Options:
 		  -b, --background              Run the command in the background (no output to terminal)
-      -p, --normal-priority         With --background, use normal priority instead of reduced priority
-      -e, --efficiency              With --background, apply the background policy
+		  -p, --normal-priority         With --background, use normal priority instead of reduced priority
+		  -e, --efficiency              With --background, apply the background policy
 		  -d, --detach-after <seconds>  Run in background if not completed within <seconds>
-		  -B, --build-only              Only compile the command if needed, do not execute it
 		  -c, --compile-commands        Regenerate compile_commands.json and exit
+		  -B, --build-only              Compile the command if needed and exit
+		  -r, --rebuild-all             Compile all commands with changed sources and exit
+		  -P, --prune                   Remove binaries without a corresponding source file and exit
 		  -h, --help                    Show this help message
 	EOF
 }
@@ -50,6 +52,20 @@ function exit_with_usage_error() {
   print -u2 "Error: $1\n"
   print_usage >&2
   exit 64
+}
+
+# Exits with a usage error unless the option is used without run options or command arguments.
+function validate_standalone_option() {
+  local option_name="$1"
+  shift
+
+  if ((${#flag_background} > 0 || ${#flag_build_only} > 0)) || [[ -n "${DETACH_AFTER_SECONDS}" ]]; then
+    exit_with_usage_error "${option_name} cannot be used with --background, --detach-after, or --build-only."
+  fi
+
+  if (($# > 0)); then
+    exit_with_usage_error "${option_name} takes no arguments (got '$1')."
+  fi
 }
 
 function format_compilation_error() {
@@ -111,6 +127,28 @@ function resolve_shared_sources() {
   done
 
   reply=("${shared_sources[@]}")
+}
+
+# Populates `REPLY` with the path of the binary compiled from a source file.
+function resolve_bin_path() {
+  local source_file="$1"
+
+  if [[ "${source_file:e}" == "applescript" ]]; then
+    REPLY="${BIN_DIR}/${source_file:t:r}.scpt"
+  else
+    REPLY="${BIN_DIR}/${source_file:t:r}"
+  fi
+}
+
+# Populates `reply` with the shared sources a source file is compiled with (Swift-only).
+function resolve_compiled_shared_sources() {
+  local source_file="$1"
+
+  if [[ "${source_file:e}" == "swift" ]]; then
+    resolve_shared_sources "${source_file}"
+  else
+    reply=()
+  fi
 }
 
 function write_compile_commands_json() {
@@ -219,7 +257,9 @@ function compile_util() {
     fi
 
     notify_compilation_failure "${util_name} failed to compile" "$(format_compilation_error "${compile_output}")"
-    exit_with_error "Compilation failed."
+    print -u2 "Error: Compilation of ${util_name} failed."
+
+    return 1
   fi
 
   if [[ -n "${compile_output}" ]]; then
@@ -231,6 +271,64 @@ function compile_util() {
   fi
 
   return 0
+}
+
+function rebuild_all_and_exit() {
+  local -a failed_util_names=()
+
+  for source_file in "${SOURCES_DIR}"/*.(swift|applescript)(N.); do
+    local util_name="${source_file:t:r}"
+
+    resolve_bin_path "${source_file}"
+
+    local bin_path="${REPLY}"
+
+    if ! resolve_compiled_shared_sources "${source_file}"; then
+      failed_util_names+=("${util_name}")
+      continue
+    fi
+
+    local -a shared_sources=("${reply[@]}")
+
+    if ! needs_compilation "${bin_path}" "${source_file}" "${shared_sources[@]}"; then
+      continue
+    fi
+
+    print "Compiling ${util_name}..."
+
+    if ! compile_util "${util_name}" "${source_file}" "${source_file:e}" "${bin_path}" "${shared_sources[@]}"; then
+      failed_util_names+=("${util_name}")
+    fi
+  done
+
+  if ((${#failed_util_names[@]} > 0)); then
+    exit_with_error "Failed to build: ${(j:, :)failed_util_names}."
+  fi
+
+  exit 0
+}
+
+function prune_bins_and_exit() {
+  local -a expected_bin_paths=()
+
+  for source_file in "${SOURCES_DIR}"/*.(swift|applescript)(N.); do
+    resolve_bin_path "${source_file}"
+    expected_bin_paths+=("${REPLY}")
+  done
+
+  for bin_path in "${BIN_DIR}"/*(N); do
+    if ((${expected_bin_paths[(Ie)${bin_path}]})); then
+      continue
+    fi
+
+    if ! rm -rf "${bin_path}"; then
+      exit_with_error "Failed to remove \"${bin_path#"${SCRIPT_DIR}/"}\"."
+    fi
+
+    print "Removed ${bin_path#"${SCRIPT_DIR}/"}"
+  done
+
+  exit 0
 }
 
 function run_detaching_after_and_exit() {
@@ -321,8 +419,10 @@ typeset -a flag_background
 typeset -a flag_normal_priority
 typeset -a flag_efficiency
 typeset -a option_detach_after
-typeset -a flag_build_only
 typeset -a flag_compile_commands
+typeset -a flag_build_only
+typeset -a flag_rebuild_all
+typeset -a flag_prune
 typeset -a flag_help
 
 # shellcheck disable=SC2034
@@ -331,8 +431,10 @@ if ! zparseopts -D -F \
   {p,-normal-priority}=flag_normal_priority \
   {e,-efficiency}=flag_efficiency \
   {d,-detach-after}:=option_detach_after \
-  {B,-build-only}=flag_build_only \
   {c,-compile-commands}=flag_compile_commands \
+  {B,-build-only}=flag_build_only \
+  {r,-rebuild-all}=flag_rebuild_all \
+  {P,-prune}=flag_prune \
   {h,-help}=flag_help \
   2>/dev/null; then
   exit_with_usage_error "Invalid option(s)."
@@ -366,14 +468,12 @@ if ((${#flag_normal_priority} > 0 && ${#flag_efficiency} > 0)); then
   exit_with_usage_error "--normal-priority and --efficiency cannot be used together."
 fi
 
-if ((${#flag_compile_commands} > 0)); then
-  if ((${#flag_background} > 0 || ${#flag_build_only} > 0)) || [[ -n "${DETACH_AFTER_SECONDS}" ]]; then
-    exit_with_usage_error "--compile-commands cannot be used with --background, --detach-after, or --build-only."
-  fi
+if ((${#flag_compile_commands} + ${#flag_rebuild_all} + ${#flag_prune} > 1)); then
+  exit_with_usage_error "--compile-commands, --rebuild-all, and --prune cannot be used together."
+fi
 
-  if (($# > 0)); then
-    exit_with_usage_error "--compile-commands takes no arguments (got '$1')."
-  fi
+if ((${#flag_compile_commands} > 0)); then
+  validate_standalone_option --compile-commands "$@"
 
   if ! write_compile_commands_json; then
     exit_with_error "Failed to write to ${SWIFT_COMPILE_COMMANDS_JSON_PATH}"
@@ -381,6 +481,16 @@ if ((${#flag_compile_commands} > 0)); then
 
   print "Wrote to ${SWIFT_COMPILE_COMMANDS_JSON_PATH}"
   exit 0
+fi
+
+if ((${#flag_rebuild_all} > 0)); then
+  validate_standalone_option --rebuild-all "$@"
+  rebuild_all_and_exit
+fi
+
+if ((${#flag_prune} > 0)); then
+  validate_standalone_option --prune "$@"
+  prune_bins_and_exit
 fi
 
 if ((${#flag_background} > 0 && ${#flag_build_only} > 0)); then
@@ -415,25 +525,24 @@ fi
 readonly SOURCE_FILE="${CANDIDATE_SOURCE_FILES[1]}"
 readonly SOURCE_FILE_EXTENSION="${SOURCE_FILE:e}"
 
-if [[ "${SOURCE_FILE_EXTENSION}" == "applescript" ]]; then
-  readonly BIN_PATH="${BIN_DIR}/${UTIL_NAME}.scpt"
-  readonly -a SHARED_SOURCE_FILES=()
-else
-  readonly BIN_PATH="${BIN_DIR}/${UTIL_NAME}"
+resolve_bin_path "${SOURCE_FILE}"
 
-  if ! resolve_shared_sources "${SOURCE_FILE}"; then
-    exit 1
-  fi
+readonly BIN_PATH="${REPLY}"
 
-  readonly -a SHARED_SOURCE_FILES=("${reply[@]}")
+if ! resolve_compiled_shared_sources "${SOURCE_FILE}"; then
+  exit 1
 fi
+
+readonly -a SHARED_SOURCE_FILES=("${reply[@]}")
 
 # ======================================================================================================================
 # Build and run
 # ======================================================================================================================
 
 if needs_compilation "${BIN_PATH}" "${SOURCE_FILE}" "${SHARED_SOURCE_FILES[@]}"; then
-  compile_util "${UTIL_NAME}" "${SOURCE_FILE}" "${SOURCE_FILE_EXTENSION}" "${BIN_PATH}" "${SHARED_SOURCE_FILES[@]}"
+  if ! compile_util "${UTIL_NAME}" "${SOURCE_FILE}" "${SOURCE_FILE_EXTENSION}" "${BIN_PATH}" "${SHARED_SOURCE_FILES[@]}"; then
+    exit 1
+  fi
 fi
 
 if ((${#flag_build_only} > 0)); then
