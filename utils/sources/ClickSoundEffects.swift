@@ -2043,21 +2043,17 @@ private final class SoundEffectManager: @unchecked Sendable {
 
 @MainActor
 private final class ClickSoundController {
-  private enum State {
-    case active(eventTap: EventTap, defaultAudioDeviceObserver: DefaultAudioDeviceObserver)
-    case invalidated
-  }
-
   private let startDate = Date.now
   private let soundEffectManager: SoundEffectManager
+  private let eventTap: EventTap
+  // Held to keep the observer alive; optional so its callbacks can capture `[weak self]` during `init`.
+  private var defaultAudioDeviceObserver: DefaultAudioDeviceObserver?
   private var isEnabled = true
   private var isSuspended = true
-  private var state: State = .invalidated
 
   init(soundEffectManager: SoundEffectManager) throws {
     self.soundEffectManager = soundEffectManager
-
-    let eventTap = try EventTap(
+    self.eventTap = try EventTap(
       location: .cghidEventTap,
       observing: [.leftMouseDown, .leftMouseUp, .otherMouseDown, .otherMouseUp, .rightMouseDown, .rightMouseUp]
     )
@@ -2066,7 +2062,7 @@ private final class ClickSoundController {
       self?.handleEvent(event)
     }
 
-    let defaultAudioDeviceObserver = DefaultAudioDeviceObserver(
+    self.defaultAudioDeviceObserver = DefaultAudioDeviceObserver(
       kind: .systemOutput,
       onServiceRestart: { [weak self] in
         self?.handleAudioServiceRestart()
@@ -2080,42 +2076,24 @@ private final class ClickSoundController {
       }
     )
 
-    self.state = .active(eventTap: eventTap, defaultAudioDeviceObserver: defaultAudioDeviceObserver)
-
     updateEventTapState()
   }
 
   isolated deinit {
-    invalidate()
-  }
-
-  func invalidate() {
-    guard case .active(let eventTap, let defaultAudioDeviceObserver) = state else {
-      return
-    }
-
-    self.state = .invalidated
-
-    eventTap.invalidate()
-    defaultAudioDeviceObserver.invalidate()
+    // Invalidate explicitly rather than relying on `soundEffectManager`'s own `deinit` as an in-flight playback-queue
+    // closure or observation task can retain it past the controller's deallocation, deferring HAL output unit disposal
+    // past exit. `invalidate()` drains the playback queue synchronously.
     soundEffectManager.invalidate()
   }
 
   func toggleEnabled() {
-    guard case .active = state else {
-      return
-    }
-
     self.isEnabled.toggle()
 
     updateEventTapState()
   }
 
   func logDiagnosticReport() {
-    guard
-      case .active(let eventTap, _) = state,
-      let soundEffectManagerState = soundEffectManager.diagnosticState()
-    else {
+    guard let soundEffectManagerState = soundEffectManager.diagnosticState() else {
       return
     }
 
@@ -2145,10 +2123,6 @@ private final class ClickSoundController {
   }
 
   private func setOutputDevice(_ device: AudioDevice?) {
-    guard case .active = state else {
-      return
-    }
-
     self.isSuspended = (device == nil)
 
     updateEventTapState()
@@ -2156,10 +2130,6 @@ private final class ClickSoundController {
   }
 
   private func handleAudioServiceRestart() {
-    guard case .active = state else {
-      return
-    }
-
     self.isSuspended = true
 
     updateEventTapState()
@@ -2167,10 +2137,6 @@ private final class ClickSoundController {
   }
 
   private func updateEventTapState() {
-    guard case .active(let eventTap, _) = state else {
-      return
-    }
-
     let shouldBeEnabled = isEnabled && !isSuspended
 
     eventTap.isEnabled = shouldBeEnabled
@@ -2222,9 +2188,6 @@ private final class AppDelegate: NSObject, AgentDelegate {
   }
 
   func applicationWillTerminate(_ notification: Notification) {
-    // Tear down synchronously before exit as an in-flight queue closure or observation task can retain the controller
-    // or sound effect manager past `= nil` and defer `deinit`, skipping HAL output unit disposal.
-    clickSoundController?.invalidate()
     self.clickSoundController = nil
   }
 

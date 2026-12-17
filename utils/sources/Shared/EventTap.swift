@@ -16,21 +16,12 @@ final class EventTap {
     }
   }
 
-  private enum State {
-    case active(restoreTriggersObservationTask: Task<Void, Never>)
-    case invalidated
-  }
-
   var eventHandler: ((CGEvent) -> Bool)?
   var eventObserver: ((CGEvent) -> Void)?
   var interruptionHandler: (() -> Void)?
 
   var isEnabled = false {
     didSet {
-      guard case .active = state else {
-        return
-      }
-
       if let tap, CGEvent.tapIsEnabled(tap: tap.machPort) != isEnabled {
         CGEvent.tapEnable(tap: tap.machPort, enable: isEnabled)
       }
@@ -53,7 +44,7 @@ final class EventTap {
   private let location: CGEventTapLocation
   private let options: CGEventTapOptions
   private let eventMask: CGEventMask
-  private var state: State = .invalidated
+  private var restoreTriggerObservationTasks: [Task<Void, Never>] = []
   private var tap: (machPort: CFMachPort, runLoopSource: CFRunLoopSource)?
 
   convenience init(location: CGEventTapLocation, filtering eventTypes: [CGEventType]) throws {
@@ -73,37 +64,28 @@ final class EventTap {
 
     try createTap()
 
-    let restoreTriggersObservationTask = Task { [weak self] in
-      await withDiscardingTaskGroup { group in
-        for restoreTrigger in Self.restoreTriggers {
-          group.addTask {
-            for await _ in restoreTrigger.center.notifications(named: restoreTrigger.name) {
-              await self?.restoreTapIfNeeded()
-            }
+    // Use separate `@MainActor` tasks instead of `withDiscardingTaskGroup` as nonisolated `group.addTask` bounces every
+    // event through the cooperative pool. `group.addTask { @MainActor [weak self] in }` hits a Swift 6.4 `-O -wmo`
+    // region-based isolation compiler bug.
+    self.restoreTriggerObservationTasks = Self.restoreTriggers.map { restoreTrigger in
+      Task { [weak self] in
+        for await _ in restoreTrigger.center.notifications(named: restoreTrigger.name) {
+          guard let self else {
+            break
           }
+
+          restoreTapIfNeeded()
         }
       }
     }
-
-    self.state = .active(restoreTriggersObservationTask: restoreTriggersObservationTask)
   }
 
   isolated deinit {
-    invalidate()
-  }
-
-  func invalidate() {
-    guard case .active(let restoreTriggersObservationTask) = state else {
-      return
+    for task in restoreTriggerObservationTasks {
+      task.cancel()
     }
 
-    restoreTriggersObservationTask.cancel()
     destroyTap()
-
-    self.state = .invalidated
-    self.eventHandler = nil
-    self.eventObserver = nil
-    self.interruptionHandler = nil
   }
 
   private func createTap() throws {
@@ -157,20 +139,12 @@ final class EventTap {
   }
 
   private func restoreTapIfNeeded() {
-    guard case .active = state else {
-      return
-    }
-
     if isEnabled, !isActive {
       restoreTap()
     }
   }
 
   private func restoreTap() {
-    guard case .active = state else {
-      return
-    }
-
     if let tap, CFMachPortIsValid(tap.machPort) {
       CGEvent.tapEnable(tap: tap.machPort, enable: true)
 
@@ -199,10 +173,6 @@ final class EventTap {
   }
 
   private func handleEvent(_ event: CGEvent) -> Bool {
-    guard case .active = state else {
-      return false
-    }
-
     switch event.type {
     case .tapDisabledByTimeout, .tapDisabledByUserInput:
       if let tap, isEnabled {

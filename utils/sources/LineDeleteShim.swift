@@ -40,9 +40,10 @@ private struct KeyRepeatSettings {
 
 @MainActor
 private final class LineDeleteManager {
+  private static let synthesizedEventMarker: Int64 = 0x4c44_4744
+  private static let eventSettlingDelay: Duration = .milliseconds(30)
+
   private let startDate = Date.now
-  private let synthesizedEventMarker: Int64 = 0x4c44_4744
-  private let eventSettlingDelay: Duration = .milliseconds(30)
   private let targetBundleIdentifiers: Set<String>
   private let keyRepeatSettings: KeyRepeatSettings
   private let effectiveKeyRepeatInterval: Duration
@@ -70,15 +71,10 @@ private final class LineDeleteManager {
   init(targetBundleIdentifiers: Set<String>, keyRepeatSettings: KeyRepeatSettings) throws {
     self.targetBundleIdentifiers = targetBundleIdentifiers
     self.keyRepeatSettings = keyRepeatSettings
-    self.effectiveKeyRepeatInterval = max(keyRepeatSettings.interval, eventSettlingDelay * 2)
-    self.delayBeforeFirstRepeat = max(
-      eventSettlingDelay,
-      keyRepeatSettings.initialDelay - eventSettlingDelay
-    )
-    self.delayBetweenRepeats = effectiveKeyRepeatInterval - eventSettlingDelay
+    self.effectiveKeyRepeatInterval = max(keyRepeatSettings.interval, Self.eventSettlingDelay * 2)
+    self.delayBeforeFirstRepeat = max(Self.eventSettlingDelay, keyRepeatSettings.initialDelay - Self.eventSettlingDelay)
+    self.delayBetweenRepeats = effectiveKeyRepeatInterval - Self.eventSettlingDelay
     self.eventTap = try EventTap(location: .cgSessionEventTap, filtering: [.keyDown, .keyUp])
-
-    AXUIElement.setGlobalMessagingTimeout(seconds: 0.05)
 
     eventTap.eventHandler = { [weak self] event in
       self?.handleEvent(event) ?? false
@@ -89,6 +85,10 @@ private final class LineDeleteManager {
     }
 
     eventTap.isEnabled = true
+  }
+
+  isolated deinit {
+    keyRepeatTask?.cancel()
   }
 
   func logDiagnosticReport() {
@@ -106,7 +106,7 @@ private final class LineDeleteManager {
           Initial delay: \(keyRepeatSettings.initialDelay) (system)
           Interval: \(effectiveKeyRepeatInterval) (system: \(keyRepeatSettings.interval))
         Key sequence:
-          Settling delay: \(eventSettlingDelay)
+          Settling delay: \(Self.eventSettlingDelay)
           Delay before first repeat: \(delayBeforeFirstRepeat)
           Delay between repeats: \(delayBetweenRepeats)
       """
@@ -115,7 +115,7 @@ private final class LineDeleteManager {
 
   private func handleEvent(_ event: CGEvent) -> Bool {
     guard
-      event.eventSourceUserData != synthesizedEventMarker,
+      event.eventSourceUserData != Self.synthesizedEventMarker,
       event.keyboardEventKeycode == CGKeyCode(kVK_Delete)
     else {
       return false
@@ -151,8 +151,8 @@ private final class LineDeleteManager {
 
   private func startPerformingKeySequences() {
     keyRepeatTask?.cancel()
-    self.keyRepeatTask = Task {
-      guard await performKeySequence() else {
+    self.keyRepeatTask = Task { [delayBeforeFirstRepeat, delayBetweenRepeats] in
+      guard await Self.performKeySequence() else {
         return
       }
 
@@ -160,7 +160,7 @@ private final class LineDeleteManager {
         try await Task.sleep(for: delayBeforeFirstRepeat)
 
         while !Task.isCancelled {
-          guard await performKeySequence() else {
+          guard await Self.performKeySequence() else {
             return
           }
 
@@ -174,15 +174,18 @@ private final class LineDeleteManager {
 
   private func stopPerformingKeySequences() {
     keyRepeatTask?.cancel()
-    keyRepeatTask = nil
+    self.keyRepeatTask = nil
   }
 
-  private func performKeySequence() async -> Bool {
+  private static func performKeySequence() async -> Bool {
     guard postEvent(virtualKey: CGKeyCode(kVK_LeftArrow), flags: [.maskCommand, .maskShift]) else {
       Log.error("Failed to synthesize selection event.")
       return false
     }
 
+    // Swallow `CancellationError` so releasing Delete during the settling delay finishes the already-started
+    // select-then-delete pair immediately (rather than leaving the line selected or delaying Delete behind subsequent
+    // keystrokes); cancellation stops subsequent repeats in `startPerformingKeySequences()`.
     try? await Task.sleep(for: eventSettlingDelay)
 
     guard postEvent(virtualKey: CGKeyCode(kVK_Delete), flags: []) else {
@@ -193,7 +196,7 @@ private final class LineDeleteManager {
     return true
   }
 
-  private func postEvent(virtualKey: CGKeyCode, flags: CGEventFlags) -> Bool {
+  private static func postEvent(virtualKey: CGKeyCode, flags: CGEventFlags) -> Bool {
     let events = [true, false].compactMap { isKeyDown in
       CGEvent(keyboardEventSource: nil, virtualKey: virtualKey, keyDown: isKeyDown)
     }
@@ -217,6 +220,8 @@ private final class AppDelegate: NSObject, AgentDelegate {
   private var lineDeleteManager: LineDeleteManager?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
+    AXUIElement.setGlobalMessagingTimeout(seconds: 0.05)
+
     do {
       self.lineDeleteManager = try LineDeleteManager(
         targetBundleIdentifiers: Configuration.targetBundleIdentifiers,

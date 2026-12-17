@@ -909,7 +909,7 @@ private final class MeasurementSession {
   private var appMode: AppMode
   private var displayID: CGDirectDisplayID
   private var currentSpaceID: SpaceID
-  private var workspaceObservationTask: Task<Void, Never>?
+  private var observationTasks: [Task<Void, Never>] = []
   private var screenCaptureTask: Task<Void, Never>?
   private var screenCapture: ScreenCapture?
   private var measurementMode: MeasurementMode = .region
@@ -979,6 +979,7 @@ private final class MeasurementSession {
     overlayWindow.backgroundColor = measurementStyle.screenOverlayColor(for: appMode)
     overlayWindow.contentView = measurementView
     overlayWindow.ignoresMouseEvents = false
+    overlayWindow.isReleasedWhenClosed = false
 
     self.measurementStyle = measurementStyle
     self.spanMeasurementRGBDifferenceThreshold = spanMeasurementRGBDifferenceThreshold
@@ -990,40 +991,43 @@ private final class MeasurementSession {
     self.displayID = displayID
     self.currentSpaceID = currentSpaceID
 
-    self.workspaceObservationTask = Task { [weak self] in
-      await withDiscardingTaskGroup { group in
-        group.addTask {
+    // Use separate `@MainActor` tasks instead of `withDiscardingTaskGroup` as nonisolated `group.addTask` bounces every
+    // event through the cooperative pool. `group.addTask { @MainActor [weak self] in }` hits a Swift 6.4 `-O -wmo`
+    // region-based isolation compiler bug.
+    self.observationTasks =
+      [
+        Task { [weak self] in
           for await _ in NotificationCenter.default.notifications(
             named: NSApplication.didChangeScreenParametersNotification
           ) {
-            await self?.handleScreenParametersChanged()
+            guard let self else {
+              break
+            }
+
+            handleScreenParametersChanged()
           }
         }
+      ]
+      + [
+        NSWorkspace.activeSpaceDidChangeNotification,
+        NSWorkspace.didLaunchApplicationNotification,
+        NSWorkspace.didActivateApplicationNotification
+      ].map { notificationName in
+        Task { [weak self] in
+          for await _ in NSWorkspace.shared.notificationCenter.notifications(named: notificationName) {
+            guard let self else {
+              break
+            }
 
-        for notificationName in [
-          NSWorkspace.activeSpaceDidChangeNotification,
-          NSWorkspace.didLaunchApplicationNotification,
-          NSWorkspace.didActivateApplicationNotification
-        ] {
-          group.addTask {
-            for await _ in NSWorkspace.shared.notificationCenter.notifications(named: notificationName) {
-              await MainActor.run {
-                guard let self else {
-                  return
-                }
-
-                if notificationName == NSWorkspace.activeSpaceDidChangeNotification {
-                  self.reactivateAppIfNeeded()
-                  self.handleSpaceChanged()
-                } else {
-                  self.reactivateAppIfNeeded(withDelay: true)
-                }
-              }
+            if notificationName == NSWorkspace.activeSpaceDidChangeNotification {
+              reactivateAppIfNeeded()
+              handleSpaceChanged()
+            } else {
+              reactivateAppIfNeeded(withDelay: true)
             }
           }
         }
       }
-    }
 
     measurementView.delegate = self
 
@@ -1039,7 +1043,11 @@ private final class MeasurementSession {
 
   isolated deinit {
     overlayWindow.close()
-    workspaceObservationTask?.cancel()
+
+    for task in observationTasks {
+      task.cancel()
+    }
+
     screenCaptureTask?.cancel()
   }
 
@@ -1251,6 +1259,10 @@ private final class MeasurementSession {
 
         measureSpan()
       } catch {
+        guard !Task.isCancelled else {
+          return
+        }
+
         Log.error("Failed to capture screen: \(error.localizedDescription)")
         NSApplication.shared.terminate(nil)
       }
@@ -1414,10 +1426,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   private func observeIPCCommands() {
-    Task {
+    Task { [weak self] in
       for await notification in DistributedNotificationCenter.default().notifications(
         named: IPCCommand.notificationName
       ) {
+        guard let self else {
+          break
+        }
+
         guard let command = IPCCommand(userInfo: notification.userInfo) else {
           continue
         }

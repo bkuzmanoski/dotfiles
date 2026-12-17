@@ -22,24 +22,20 @@ private final class ApplicationManager {
     let task: Task<Void, Never>
   }
 
-  private enum State {
-    case active(defaultAudioDeviceObserver: DefaultAudioDeviceObserver)
-    case invalidated
-  }
-
   private static var isApplicationRunning: Bool {
     !NSRunningApplication.runningApplications(withBundleIdentifier: Configuration.applicationBundleIdentifier).isEmpty
   }
 
   private let startDate = Date.now
-  private var state: State = .invalidated
   private var defaultOutputDevice: AudioDevice?
   private var defaultOutputDeviceName: String?
   private var isTargetDeviceDefaultOutput = false
   private var pendingAction: PendingAction?
+  // Held to keep the observer alive; optional so its callbacks can capture `[weak self]` during `init`.
+  private var defaultAudioDeviceObserver: DefaultAudioDeviceObserver?
 
   init() {
-    let defaultAudioDeviceObserver = DefaultAudioDeviceObserver(
+    self.defaultAudioDeviceObserver = DefaultAudioDeviceObserver(
       kind: .output,
       onServiceRestart: {
         Log.info("Core Audio service restarted. Resetting default output device observation.")
@@ -52,23 +48,10 @@ private final class ApplicationManager {
         try self?.handleDefaultOutputDeviceChange(defaultOutputDevice)
       }
     )
-
-    self.state = .active(defaultAudioDeviceObserver: defaultAudioDeviceObserver)
   }
 
   isolated deinit {
-    invalidate()
-  }
-
-  func invalidate() {
-    guard case .active(let defaultAudioDeviceObserver) = state else {
-      return
-    }
-
-    defaultAudioDeviceObserver.invalidate()
-    cancelPendingAction()
-
-    self.state = .invalidated
+    pendingAction?.task.cancel()
   }
 
   func logDiagnosticReport() {
@@ -188,9 +171,6 @@ private final class AppDelegate: NSObject, AgentDelegate {
   }
 
   func applicationWillTerminate(_ notification: Notification) {
-    // Tear down synchronously before exit as an in-flight observation task can retain the manager past `= nil` and
-    // defer `deinit`.
-    applicationManager?.invalidate()
     self.applicationManager = nil
   }
 

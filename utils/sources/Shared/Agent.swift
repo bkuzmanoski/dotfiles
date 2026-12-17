@@ -71,17 +71,22 @@ enum Agent {
     application.delegate = delegate
     application.setActivationPolicy(activationPolicy)
 
+    // Register signal and IPC observers synchronously on launch via `addObserver` + `Task.immediate`; awaiting
+    // `NotificationCenter.notifications(named:)` instead hops through the cooperative executor and can miss signals or
+    // IPC commands arriving on the first main-queue turn after launch.
     NotificationCenter.default.addObserver(
       forName: NSApplication.didFinishLaunchingNotification,
       object: application,
       queue: nil
     ) { _ in
-      Task { @MainActor in
-        await observeProcessSignals()
-      }
+      MainActor.assumeIsolated {
+        Task.immediate {
+          await observeProcessSignals()
+        }
 
-      Task { @MainActor in
-        await observeIPCCommands(for: delegate, subsystem: subsystem)
+        Task.immediate {
+          await observeIPCCommands(for: delegate, subsystem: subsystem)
+        }
       }
     }
 

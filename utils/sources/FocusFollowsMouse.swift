@@ -42,6 +42,7 @@ private final class FocusChangeMonitor {
 
   private static let launchTimeout: Duration = .seconds(2)
 
+  private var activationObservationTask: Task<Void, Never>?
   private var observedProcessIdentifier: pid_t?
   private var applicationElement: AXUIElement?
   private var axObserver: AXObserver?
@@ -49,7 +50,6 @@ private final class FocusChangeMonitor {
   private var launchingApplication: NSRunningApplication?
   private var launchObservation: NSKeyValueObservation?
   private var launchTimeoutTask: Task<Void, Never>?
-  private var activationObservationTask: Task<Void, Never>?
   private var continuation: AsyncStream<FocusChange>.Continuation?
 
   init() {
@@ -77,9 +77,9 @@ private final class FocusChangeMonitor {
   }
 
   isolated deinit {
+    stopObserving()
     activationObservationTask?.cancel()
     continuation?.finish()
-    stopObserving()
   }
 
   func focusChanges() -> AsyncStream<FocusChange> {
@@ -245,6 +245,172 @@ private final class FocusChangeMonitor {
   }
 }
 
+private struct WindowFocusPerformer: Sendable {
+  let exemptBundleIdentifiers: Set<String>
+  let focusableFloatingWindows: Set<WindowIdentity>
+
+  static var isScreenLocked: Bool {
+    (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] != nil
+  }
+
+  private static let suspendingWindowLevels: Set<CGWindowLevel> = [
+    CGWindowLevelForKey(.modalPanelWindow),
+    CGWindowLevelForKey(.popUpMenuWindow),
+    CGWindowLevelForKey(.screenSaverWindow),
+    CGWindowLevelForKey(.overlayWindow)
+  ]
+
+  private let skyLightFramework: SkyLightFramework
+
+  init(
+    exemptBundleIdentifiers: Set<String>,
+    focusableFloatingWindows: Set<WindowIdentity>,
+    skyLightFramework: SkyLightFramework
+  ) {
+    self.exemptBundleIdentifiers = exemptBundleIdentifiers
+    self.focusableFloatingWindows = focusableFloatingWindows
+    self.skyLightFramework = skyLightFramework
+  }
+
+  // Called off the main thread from `focusWindow(at:shouldFocus:)` (and on the main thread for diagnostics).
+  // `WindowInfo.list` waits on the main connection's pending window changes, which only avoids the ~500 ms main-thread
+  // stall described on `SkyLightFramework.Connection` because this process never updates a window.
+  func suspendingWindowsOnScreen() -> [WindowInfo] {
+    return (WindowInfo.list(options: [.optionOnScreenOnly, .excludeDesktopElements]) ?? []).filter {
+      isSuspendingWindow($0)
+    }
+  }
+
+  @concurrent
+  func focusWindow(at point: CGPoint, shouldFocus: @MainActor @Sendable (pid_t, CGWindowID) -> Bool) async {
+    var targetPSN = ProcessSerialNumber()
+
+    guard
+      let (targetWindowID, targetPID) = skyLightFramework.findWindow(at: point),
+      isFocusableWindow(targetWindowID),
+      GetProcessForPID(targetPID, &targetPSN) == noErr
+    else {
+      return
+    }
+
+    var focusedWindow: (windowID: CGWindowID, processSerialNumber: ProcessSerialNumber)?
+    var isSameProcess: DarwinBoolean = false
+
+    if var focusedPSN = skyLightFramework.frontProcess,
+      SameProcess(&targetPSN, &focusedPSN, &isSameProcess) == noErr,
+      isSameProcess.boolValue
+    {
+      let focusedWindowID: CGWindowID?
+
+      do {
+        focusedWindowID = try AXUIElementCreateApplication(targetPID)
+          .value(for: .focusedWindow, as: AXUIElement.self)
+          .windowID()
+
+      } catch AXError.noValue {
+        focusedWindowID = nil
+
+      } catch {
+        focusedWindowID = nil
+        Log.error("Failed to retrieve focused window for PID \(targetPID): \(error.localizedDescription)")
+      }
+
+      if let focusedWindowID {
+        guard
+          focusedWindowID != targetWindowID,
+          !skyLightFramework.associatedWindows(for: focusedWindowID).contains(targetWindowID)
+        else {
+          return
+        }
+
+        focusedWindow = (focusedWindowID, focusedPSN)
+      }
+    }
+
+    let targetApplication = NSRunningApplication(processIdentifier: targetPID)
+
+    guard
+      !Task.isCancelled,
+      targetApplication?.isSystemAgent != true,
+      !exemptBundleIdentifiers.contains(targetApplication?.bundleIdentifier ?? ""),
+      !Self.isScreenLocked,
+      suspendingWindowsOnScreen().isEmpty,
+      !Task.isCancelled
+    else {
+      return
+    }
+
+    guard await shouldFocus(targetPID, targetWindowID) else {
+      return
+    }
+
+    if let focusedWindow,
+      skyLightFramework.postEvent(
+        .focusTransition(windowID: focusedWindow.windowID, type: .resignKey),
+        to: focusedWindow.processSerialNumber
+      ) == .success
+    {
+      await withTaskCancellationShield {
+        try? await Task.sleep(for: .milliseconds(10))
+      }
+
+      skyLightFramework.postEvent(.focusTransition(windowID: targetWindowID, type: .becomeKey), to: targetPSN)
+    }
+
+    guard
+      skyLightFramework.setFrontProcess(targetPSN, windowID: targetWindowID, options: .userGenerated) == .success,
+      skyLightFramework.postEvent(
+        .simulatedClick(windowID: targetWindowID, type: .leftMouseDown),
+        to: targetPSN
+      ) == .success
+    else {
+      return
+    }
+
+    skyLightFramework.postEvent(.simulatedClick(windowID: targetWindowID, type: .leftMouseUp), to: targetPSN)
+  }
+
+  private func isSuspendingWindow(_ windowInfo: WindowInfo) -> Bool {
+    if WindowManagerOverlay.isOverlayWindow(windowInfo) {
+      return true
+    }
+
+    guard Self.suspendingWindowLevels.contains(windowInfo.level), windowInfo.alpha > 0 else {
+      return false
+    }
+
+    return !isFocusableFloatingWindow(windowInfo)
+  }
+
+  // Calls `WindowInfo.list` off the main thread; see `suspendingWindowsOnScreen()`.
+  private func isFocusableWindow(_ windowID: CGWindowID) -> Bool {
+    if skyLightFramework.windowLevel(for: windowID) == kCGNormalWindowLevel {
+      return true
+    }
+
+    guard
+      !focusableFloatingWindows.isEmpty,
+      let windowInfo = WindowInfo.list(options: .optionIncludingWindow, relativeTo: windowID)?.first
+    else {
+      return false
+    }
+
+    return isFocusableFloatingWindow(windowInfo)
+  }
+
+  private func isFocusableFloatingWindow(_ windowInfo: WindowInfo) -> Bool {
+    guard
+      !focusableFloatingWindows.isEmpty,
+      let title = windowInfo.title,
+      let bundleIdentifier = windowInfo.ownerBundleIdentifier
+    else {
+      return false
+    }
+
+    return focusableFloatingWindows.contains(WindowIdentity(bundleIdentifier: bundleIdentifier, title: title))
+  }
+}
+
 @MainActor
 private final class FocusManager {
   private struct FocusedTarget {
@@ -253,28 +419,18 @@ private final class FocusManager {
     let time: ContinuousClock.Instant
   }
 
-  private(set) var isEnabled = true
-
   private let startDate = Date.now
-  private let suspendingWindowLevels: Set<CGWindowLevel> = [
-    CGWindowLevelForKey(.modalPanelWindow),
-    CGWindowLevelForKey(.popUpMenuWindow),
-    CGWindowLevelForKey(.screenSaverWindow),
-    CGWindowLevelForKey(.overlayWindow)
-  ]
   private let hoverDelay: Duration
   private let crossDisplayHoverDelay: Duration
   private let focusChangeGracePeriod: Duration
   private let jitterThresholdSquared: CGFloat
-  private let exemptBundleIdentifiers: Set<String>
-  private let focusableFloatingWindows: Set<WindowIdentity>
+  private let windowFocusPerformer: WindowFocusPerformer
   private let eventTap: EventTap
-  private let skyLightFramework: SkyLightFramework
   private let focusChangeMonitor: FocusChangeMonitor
   private let debounceTimer: any DispatchSourceTimer
-  private var spaceObservationTask: Task<Void, Never>?
-  private var screenParametersObservationTask: Task<Void, Never>?
-  private var focusChangeObservationTask: Task<Void, Never>?
+  private var observationTasks: [Task<Void, Never>] = []
+  private var focusTask: Task<Void, Never>?
+  private var isEnabled = true
   private var displayBounds: [CGRect] = []
   private var cursorDisplayIndex: Int?
   private var lastMouseLocation: CGPoint = .zero
@@ -284,7 +440,6 @@ private final class FocusManager {
   private var pendingFocusDelay: Duration?
   private var lastExternalFocusChangeTime: ContinuousClock.Instant?
   private var lastFocusedTarget: FocusedTarget?
-  private var focusTask: Task<Void, Never>?
 
   private var isInFocusChangeGracePeriod: Bool {
     lastExternalFocusChangeTime.map { ContinuousClock.now < $0 + focusChangeGracePeriod } ?? false
@@ -304,55 +459,63 @@ private final class FocusManager {
       try Permission.screenAndSystemAudioRecording.ensureGranted()
     }
 
+    let eventTap = try EventTap(
+      location: .cgSessionEventTap,
+      observing: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .flagsChanged]
+    )
+    let skyLightFramework = try SkyLightFramework()
+
     self.hoverDelay = hoverDelay
     self.crossDisplayHoverDelay = crossDisplayHoverDelay
     self.focusChangeGracePeriod = focusChangeGracePeriod
     self.jitterThresholdSquared = CGFloat(jitterThreshold * jitterThreshold)
-    self.exemptBundleIdentifiers = exemptBundleIdentifiers
-    self.focusableFloatingWindows = focusableFloatingWindows
-    self.eventTap = try EventTap(
-      location: .cgSessionEventTap,
-      observing: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .flagsChanged]
+    self.windowFocusPerformer = WindowFocusPerformer(
+      exemptBundleIdentifiers: exemptBundleIdentifiers,
+      focusableFloatingWindows: focusableFloatingWindows,
+      skyLightFramework: skyLightFramework
     )
-    self.skyLightFramework = try SkyLightFramework()
+    self.eventTap = eventTap
     self.focusChangeMonitor = FocusChangeMonitor()
     self.debounceTimer = DispatchSource.makeTimerSource(queue: .main)
 
-    self.spaceObservationTask = Task { [weak self] in
-      for await _ in NSWorkspace.shared.notificationCenter.notifications(
-        named: NSWorkspace.activeSpaceDidChangeNotification
-      ) {
-        guard let self else {
-          break
-        }
-
-        cancelPendingFocus()
-      }
-    }
-
-    self.screenParametersObservationTask = Task { [weak self] in
-      for await _ in NotificationCenter.default.notifications(
-        named: NSApplication.didChangeScreenParametersNotification
-      ) {
-        guard let self else {
-          break
-        }
-
-        refreshDisplayBounds()
-      }
-    }
-
     let focusChanges = focusChangeMonitor.focusChanges()
 
-    self.focusChangeObservationTask = Task { [weak self] in
-      for await focusChange in focusChanges {
-        guard let self else {
-          break
-        }
+    // Use separate `@MainActor` tasks instead of `withDiscardingTaskGroup` as nonisolated `group.addTask` bounces every
+    // event through the cooperative pool. `group.addTask { @MainActor [weak self] in }` hits a Swift 6.4 `-O -wmo`
+    // region-based isolation compiler bug.
+    self.observationTasks = [
+      Task { [weak self] in
+        for await _ in NSWorkspace.shared.notificationCenter.notifications(
+          named: NSWorkspace.activeSpaceDidChangeNotification
+        ) {
+          guard let self else {
+            break
+          }
 
-        handleFocusChange(focusChange)
+          cancelPendingFocus()
+        }
+      },
+      Task { [weak self] in
+        for await _ in NotificationCenter.default.notifications(
+          named: NSApplication.didChangeScreenParametersNotification
+        ) {
+          guard let self else {
+            break
+          }
+
+          refreshDisplayBounds()
+        }
+      },
+      Task { [weak self] in
+        for await focusChange in focusChanges {
+          guard let self else {
+            break
+          }
+
+          handleFocusChange(focusChange)
+        }
       }
-    }
+    ]
 
     refreshDisplayBounds()
 
@@ -373,11 +536,12 @@ private final class FocusManager {
   }
 
   isolated deinit {
-    spaceObservationTask?.cancel()
-    screenParametersObservationTask?.cancel()
-    focusChangeObservationTask?.cancel()
-    debounceTimer.cancel()
+    for task in observationTasks {
+      task.cancel()
+    }
+
     focusTask?.cancel()
+    debounceTimer.cancel()
   }
 
   func toggleEnabled() {
@@ -388,8 +552,11 @@ private final class FocusManager {
   }
 
   func logDiagnosticReport() {
-    let isScreenLocked = isScreenLocked()
-    let suspendingWindows = suspendingWindowsOnScreen().map { "\($0.id) (\($0.ownerName ?? "<unknown>"))" }
+    let isScreenLocked = WindowFocusPerformer.isScreenLocked
+
+    let suspendingWindows = windowFocusPerformer.suspendingWindowsOnScreen().map {
+      "\($0.id) (\($0.ownerName ?? "<unknown>"))"
+    }
 
     Log.info(
       """
@@ -410,8 +577,8 @@ private final class FocusManager {
         Hover delay: \(hoverDelay)
         Cross-display hover delay: \(crossDisplayHoverDelay)
         Focus change grace period: \(focusChangeGracePeriod)
-        Exempt bundle IDs: \(exemptBundleIdentifiers.sorted().joined(separator: ", "))
-        Focusable floating windows: \(focusableFloatingWindows.map { "\($0.bundleIdentifier) \"\($0.title)\"" }.sorted().joined(separator: ", "))
+        Exempt bundle IDs: \(windowFocusPerformer.exemptBundleIdentifiers.sorted().joined(separator: ", "))
+        Focusable floating windows: \(windowFocusPerformer.focusableFloatingWindows.map { "\($0.bundleIdentifier) \"\($0.title)\"" }.sorted().joined(separator: ", "))
       """
     )
   }
@@ -557,8 +724,15 @@ private final class FocusManager {
     }
 
     focusTask?.cancel()
-    self.focusTask = Task { [weak self, lastMouseLocation] in
-      await self?.focusWindow(at: lastMouseLocation)
+    self.focusTask = Task { [weak self, windowFocusPerformer, lastMouseLocation] in
+      await windowFocusPerformer.focusWindow(at: lastMouseLocation) { processIdentifier, windowID in
+        guard let self, !Task.isCancelled else {
+          return false
+        }
+
+        self.recordFocusedTarget(processIdentifier: processIdentifier, windowID: windowID)
+        return true
+      }
     }
   }
 
@@ -566,152 +740,12 @@ private final class FocusManager {
     debounceTimer.schedule(deadline: .now() + delay.dispatchTimeInterval)
   }
 
-  @concurrent
-  private func focusWindow(at point: CGPoint) async {
-    var targetPSN = ProcessSerialNumber()
-
-    guard
-      let (targetWindowID, targetPID) = skyLightFramework.findWindow(at: point),
-      isFocusableWindow(targetWindowID),
-      GetProcessForPID(targetPID, &targetPSN) == noErr
-    else {
-      return
-    }
-
-    var focusedWindow: (windowID: CGWindowID, processSerialNumber: ProcessSerialNumber)?
-    var isSameProcess: DarwinBoolean = false
-
-    if var focusedPSN = skyLightFramework.frontProcess,
-      SameProcess(&targetPSN, &focusedPSN, &isSameProcess) == noErr,
-      isSameProcess.boolValue
-    {
-      let focusedWindowID: CGWindowID?
-
-      do {
-        focusedWindowID = try AXUIElementCreateApplication(targetPID)
-          .value(for: .focusedWindow, as: AXUIElement.self)
-          .windowID()
-
-      } catch AXError.noValue {
-        focusedWindowID = nil
-
-      } catch {
-        focusedWindowID = nil
-        Log.error("Failed to retrieve focused window for PID \(targetPID): \(error.localizedDescription)")
-      }
-
-      if let focusedWindowID {
-        guard
-          focusedWindowID != targetWindowID,
-          !skyLightFramework.associatedWindows(for: focusedWindowID).contains(targetWindowID)
-        else {
-          return
-        }
-
-        focusedWindow = (focusedWindowID, focusedPSN)
-      }
-    }
-
-    let targetApplication = NSRunningApplication(processIdentifier: targetPID)
-
-    guard
-      !Task.isCancelled,
-      targetApplication?.isSystemAgent != true,
-      !exemptBundleIdentifiers.contains(targetApplication?.bundleIdentifier ?? ""),
-      !isScreenLocked(),
-      suspendingWindowsOnScreen().isEmpty,
-      !Task.isCancelled
-    else {
-      return
-    }
-
-    await recordFocusedTarget(processIdentifier: targetPID, windowID: targetWindowID)
-
-    if let focusedWindow,
-      skyLightFramework.postEvent(
-        .focusTransition(windowID: focusedWindow.windowID, type: .resignKey),
-        to: focusedWindow.processSerialNumber
-      ) == .success
-    {
-      await withTaskCancellationShield {
-        try? await Task.sleep(for: .milliseconds(10))
-      }
-
-      skyLightFramework.postEvent(.focusTransition(windowID: targetWindowID, type: .becomeKey), to: targetPSN)
-    }
-
-    guard
-      skyLightFramework.setFrontProcess(targetPSN, windowID: targetWindowID, options: .userGenerated) == .success,
-      skyLightFramework.postEvent(
-        .simulatedClick(windowID: targetWindowID, type: .leftMouseDown),
-        to: targetPSN
-      ) == .success
-    else {
-      return
-    }
-
-    skyLightFramework.postEvent(.simulatedClick(windowID: targetWindowID, type: .leftMouseUp), to: targetPSN)
-  }
-
   private func cancelPendingFocus() {
     focusTask?.cancel()
 
+    self.focusTask = nil
     self.pendingFocusDelay = nil
     self.hasPendingDisplayCrossing = false
-    self.focusTask = nil
-  }
-
-  private nonisolated func isScreenLocked() -> Bool {
-    return (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] != nil
-  }
-
-  // Called off the main thread from `focusWindow(at:)`. `WindowInfo.list` waits on the main connection's pending window
-  // changes, which only avoids the ~500 ms main-thread stall described on `SkyLightFramework.Connection` because this
-  // process never updates a window.
-  private nonisolated func suspendingWindowsOnScreen() -> [WindowInfo] {
-    return (WindowInfo.list(options: [.optionOnScreenOnly, .excludeDesktopElements]) ?? []).filter {
-      isSuspendingWindow($0)
-    }
-  }
-
-  private nonisolated func isSuspendingWindow(_ windowInfo: WindowInfo) -> Bool {
-    if WindowManagerOverlay.isOverlayWindow(windowInfo) {
-      return true
-    }
-
-    guard suspendingWindowLevels.contains(windowInfo.level), windowInfo.alpha > 0 else {
-      return false
-    }
-
-    return !isFocusableFloatingWindow(windowInfo)
-  }
-
-  // Calls `WindowInfo.list` off the main thread; see `suspendingWindowsOnScreen()`.
-  private nonisolated func isFocusableWindow(_ windowID: CGWindowID) -> Bool {
-    if skyLightFramework.windowLevel(for: windowID) == kCGNormalWindowLevel {
-      return true
-    }
-
-    guard
-      !focusableFloatingWindows.isEmpty,
-      let windowInfo = WindowInfo.list(options: .optionIncludingWindow, relativeTo: windowID)?.first
-    else {
-      return false
-    }
-
-    return isFocusableFloatingWindow(windowInfo)
-  }
-
-  private nonisolated func isFocusableFloatingWindow(_ windowInfo: WindowInfo) -> Bool {
-    guard
-      !focusableFloatingWindows.isEmpty,
-      let title = windowInfo.title,
-      let bundleIdentifier = windowInfo.ownerBundleIdentifier
-    else {
-      return false
-    }
-
-    return focusableFloatingWindows.contains(WindowIdentity(bundleIdentifier: bundleIdentifier, title: title))
   }
 }
 

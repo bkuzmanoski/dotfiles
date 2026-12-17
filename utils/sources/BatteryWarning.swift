@@ -124,7 +124,7 @@ private final class StatusItemManager {
   private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
   private var isAlwaysVisible = false
   private var batteryStatus: BatteryStatus?
-  private var monitoringTask: Task<Void, Never>?
+  private var batteryStatusObservationTask: Task<Void, Never>?
 
   init(batteryStatusUpdates: AsyncStream<BatteryStatus?>) {
     statusItem.autosaveName = Self.autosaveName
@@ -133,7 +133,7 @@ private final class StatusItemManager {
     statusItem.button?.font = .preferredFont(forTextStyle: .subheadline)
     statusItem.button?.wantsLayer = true
 
-    self.monitoringTask = Task { [weak self] in
+    self.batteryStatusObservationTask = Task { [weak self] in
       for await batteryStatus in batteryStatusUpdates {
         guard let self else {
           break
@@ -152,8 +152,8 @@ private final class StatusItemManager {
     }
   }
 
-  deinit {
-    monitoringTask?.cancel()
+  isolated deinit {
+    batteryStatusObservationTask?.cancel()
   }
 
   func toggleAlwaysVisible() {

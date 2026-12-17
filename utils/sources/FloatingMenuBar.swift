@@ -48,8 +48,6 @@ private final class AppMenu {
     }
   }
 
-  private static let appMenuFont = NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)
-
   private struct MenuItemData {
     let title: String
     let isEnabled: Bool
@@ -58,6 +56,8 @@ private final class AppMenu {
     let markCharacter: String?
     let children: [AXUIElement]?
   }
+
+  private static let appMenuFont = NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)
 
   static func popUp(at location: NSPoint, minimumWidth: CGFloat? = nil) throws {
     try Permission.systemAndAppProtectionOverride.ensureGranted()
@@ -323,6 +323,13 @@ private final class AppDelegate: NSObject, AgentDelegate {
     )
   }
 
+  func handleIPCCommand(_ ipcCommand: IPCCommand) {
+    switch ipcCommand {
+    case .printLog: logDiagnosticReport()
+    case .quit: NSApplication.shared.terminate(nil)
+    }
+  }
+
   private func handleEvent(_ event: CGEvent) -> Bool {
     switch event.type {
     case .rightMouseDown where event.flags.intersection(CGEventFlags.modifierFlagsMask) == Configuration.modifierKey:
@@ -336,13 +343,6 @@ private final class AppDelegate: NSObject, AgentDelegate {
 
     default:
       return false
-    }
-  }
-
-  func handleIPCCommand(_ ipcCommand: IPCCommand) {
-    switch ipcCommand {
-    case .printLog: logDiagnosticReport()
-    case .quit: NSApplication.shared.terminate(nil)
     }
   }
 }

@@ -36,6 +36,10 @@ private final class HotkeyManager {
     eventTap.isEnabled = true
   }
 
+  isolated deinit {
+    releaseHotkeys { _ in true }
+  }
+
   func logDiagnosticReport() {
     Log.info(
       """
@@ -72,9 +76,13 @@ private final class HotkeyManager {
   }
 
   private func releaseStaleHotkeys() {
+    releaseHotkeys { !CGEventSource.keyState(.combinedSessionState, key: $0) }
+  }
+
+  private func releaseHotkeys(where shouldRelease: (CGKeyCode) -> Bool) {
     let flags = CGEventSource.flagsState(.combinedSessionState)
 
-    for (keyCode, mappedKeyCode) in activeHotkeys where !CGEventSource.keyState(.combinedSessionState, key: keyCode) {
+    for (keyCode, mappedKeyCode) in activeHotkeys where shouldRelease(keyCode) {
       activeHotkeys[keyCode] = nil
       postMappedKeyEvent(keyCode: mappedKeyCode, isKeyDown: false, flags: flags)
     }

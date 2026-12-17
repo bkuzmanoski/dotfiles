@@ -150,16 +150,17 @@ private final class SpaceSwitcher {
 
   private let startDate = Date.now
   private let skyLightFramework: SkyLightFramework
-  private var pendingRequest: SwitchRequest?
-  private var spaceSwitchTask: Task<Void, Never>?
-  private var scrollDirection: ScrollDirection = .current
   private var scrollDirectionObservationTask: Task<Void, Never>?
+  private var pendingSwitchRequest: SwitchRequest?
+  private var switchTask: Task<Void, Never>?
+  private var scrollDirection: ScrollDirection = .current
   private var timeoutCount = 0
   private var lastTimeoutDate: Date?
 
-  private var isSpaceSwitchingBlocked: Bool {
+  private var isWindowManagerOverlaySuppressingDockSwipes: Bool {
     switch WindowManagerOverlay.onScreen {
-    case .appExpose, .showDesktop: true // App Exposé and Show Desktop don't switch spaces on Dock swipes.
+    // App Exposé and Show Desktop don't switch spaces on Dock swipes.
+    case .appExpose, .showDesktop: true
     case .missionControl, nil: false
     }
   }
@@ -183,8 +184,8 @@ private final class SpaceSwitcher {
   }
 
   isolated deinit {
-    spaceSwitchTask?.cancel()
     scrollDirectionObservationTask?.cancel()
+    switchTask?.cancel()
   }
 
   func switchSpace(direction: Direction) {
@@ -192,7 +193,7 @@ private final class SpaceSwitcher {
       return
     }
 
-    let pendingTargetSpaceIndex = pendingRequest.flatMap {
+    let pendingTargetSpaceIndex = pendingSwitchRequest.flatMap {
       $0.displayIdentifier == displaySpaces.displayIdentifier ? $0.targetSpaceIndex : nil
     }
 
@@ -220,7 +221,7 @@ private final class SpaceSwitcher {
       Diagnostic report:
         Started: \(startDate.formatted(.dateTime))
         \(Permission.systemAndAppProtectionOverride.diagnosticLine)
-        Space switch in progress: \(spaceSwitchTask != nil)
+        Space switch in progress: \(switchTask != nil)
         Scroll direction: \(scrollDirection)
         Timeouts: \(timeoutCount)
         Last timeout: \(lastTimeoutDate?.formatted(.dateTime) ?? "never")
@@ -232,6 +233,8 @@ private final class SpaceSwitcher {
     return NSScreen.screenContainingMouse.flatMap { skyLightFramework.displaySpaces(for: $0) }
   }
 
+  // Sends all swipes for a request at once, allowing the Dock to combine them into one transition. Waits for that
+  // transition to finish before processing the latest request, coalescing rapid input without overlapping transitions.
   private func requestSwitch(to spaceIndex: Int, in displaySpaces: DisplaySpaces) {
     guard !displaySpaces.spaceIDs.isEmpty else {
       return
@@ -239,68 +242,70 @@ private final class SpaceSwitcher {
 
     let targetSpaceIndex = spaceIndex.clamped(to: 0...(displaySpaces.spaceIDs.count - 1))
 
-    self.pendingRequest = SwitchRequest(
+    self.pendingSwitchRequest = SwitchRequest(
       displayIdentifier: displaySpaces.displayIdentifier,
       targetSpaceIndex: targetSpaceIndex
     )
 
-    guard spaceSwitchTask == nil else {
+    guard switchTask == nil else {
       return
     }
 
-    self.spaceSwitchTask = Task { [weak self] in
-      await self?.processPendingRequests()
-    }
-  }
-
-  // Sends all swipes for a request at once, allowing the Dock to combine them into one transition. Waits for that
-  // transition to finish before processing the latest request, coalescing rapid input without overlapping transitions.
-  private func processPendingRequests() async {
-    defer {
-      self.pendingRequest = nil
-      self.spaceSwitchTask = nil
-    }
-
-    while let request = pendingRequest, !Task.isCancelled {
-      guard
-        !isSpaceSwitchingBlocked,
-        NSScreen.screenContainingMouse?.displayIdentifier == request.displayIdentifier,
-        let displaySpaces = skyLightFramework.displaySpaces(for: request.displayIdentifier),
-        let currentSpaceIndex = displaySpaces.currentSpaceIndex
-      else {
-        return
+    self.switchTask = Task { [weak self, skyLightFramework] in
+      defer {
+        self?.pendingSwitchRequest = nil
+        self?.switchTask = nil
       }
 
-      let targetSpaceIndex = min(request.targetSpaceIndex, displaySpaces.spaceIDs.count - 1)
+      while !Task.isCancelled {
+        do {
+          guard let target = try self?.postNextSpaceSwitchGestures() else {
+            return
+          }
 
-      guard currentSpaceIndex != targetSpaceIndex else {
-        return
-      }
+          try await Self.waitForSpaceTransition(
+            to: target.spaceID,
+            on: target.displayIdentifier,
+            using: skyLightFramework
+          )
 
-      do {
-        try await performSpaceSwitchGestures(from: currentSpaceIndex, to: targetSpaceIndex, in: displaySpaces)
+        } catch is CancellationError {
+          return
 
-      } catch is CancellationError {
-        return
+        } catch {
+          if case SwitchError.timedOut = error {
+            self?.timeoutCount += 1
+            self?.lastTimeoutDate = .now
+          }
 
-      } catch {
-        if case SwitchError.timedOut = error {
-          self.timeoutCount += 1
-          self.lastTimeoutDate = .now
+          Log.error(error.localizedDescription)
+
+          return
         }
-
-        Log.error(error.localizedDescription)
-
-        return
       }
     }
   }
 
-  private func performSpaceSwitchGestures(
-    from currentSpaceIndex: Int,
-    to targetSpaceIndex: Int,
-    in displaySpaces: DisplaySpaces
-  ) async throws {
+  private func postNextSpaceSwitchGestures() throws(SwitchError) -> (
+    spaceID: SpaceID,
+    displayIdentifier: DisplayIdentifier
+  )? {
+    guard
+      let switchRequest = pendingSwitchRequest,
+      !isWindowManagerOverlaySuppressingDockSwipes,
+      NSScreen.screenContainingMouse?.displayIdentifier == switchRequest.displayIdentifier,
+      let displaySpaces = skyLightFramework.displaySpaces(for: switchRequest.displayIdentifier),
+      let currentSpaceIndex = displaySpaces.currentSpaceIndex
+    else {
+      return nil
+    }
+
+    let targetSpaceIndex = min(switchRequest.targetSpaceIndex, displaySpaces.spaceIDs.count - 1)
+
+    guard currentSpaceIndex != targetSpaceIndex else {
+      return nil
+    }
+
     let isLeftwardSwipe = (currentSpaceIndex < targetSpaceIndex) == (scrollDirection == .natural)
     let progress = isLeftwardSwipe ? -IOFixedPoint.leastNonzeroMagnitude : IOFixedPoint.leastNonzeroMagnitude
     let velocityX = isLeftwardSwipe ? -IOFixedPoint.max : IOFixedPoint.max
@@ -316,10 +321,22 @@ private final class SpaceSwitcher {
       }
     }
 
-    try await waitForCurrentSpace(displaySpaces.spaceIDs[targetSpaceIndex], on: displaySpaces.displayIdentifier)
+    return (displaySpaces.spaceIDs[targetSpaceIndex], displaySpaces.displayIdentifier)
   }
 
-  private func waitForCurrentSpace(_ spaceID: SpaceID, on displayIdentifier: DisplayIdentifier) async throws {
+  private func post(_ event: DockSwipeEvent) throws(SwitchError) {
+    guard let cgEvent = event.cgEvent else {
+      throw .failedToCreateEvent
+    }
+
+    cgEvent.post(tap: .cgSessionEventTap)
+  }
+
+  private static func waitForSpaceTransition(
+    to spaceID: SpaceID,
+    on displayIdentifier: DisplayIdentifier,
+    using skyLightFramework: SkyLightFramework
+  ) async throws {
     let deadline = ContinuousClock.now + Configuration.spaceChangeTimeout
 
     while ContinuousClock.now < deadline {
@@ -333,14 +350,6 @@ private final class SpaceSwitcher {
     try Task.checkCancellation()
 
     throw SwitchError.timedOut
-  }
-
-  private func post(_ event: DockSwipeEvent) throws(SwitchError) {
-    guard let cgEvent = event.cgEvent else {
-      throw .failedToCreateEvent
-    }
-
-    cgEvent.post(tap: .cgSessionEventTap)
   }
 }
 

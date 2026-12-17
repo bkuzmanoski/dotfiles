@@ -960,16 +960,15 @@ private final class NetworkFlowMonitor {
 
   private func trackFlow(for source: NetworkStatisticsFramework.SourceReference) {
     let flow = Flow()
-    let framework = framework
 
-    framework.setSourceDescriptionHandler(source) { description in
+    framework.setSourceDescriptionHandler(source) { [framework] description in
       let processIdentifier = pid_t(
         truncatingIfNeeded: description.int64Value(forKey: framework.processIdentifierKey) ?? 0
       )
       flow.processIdentifier = processIdentifier
     }
 
-    framework.setSourceCountsHandler(source) { counts in
+    framework.setSourceCountsHandler(source) { [framework] counts in
       let byteCounts = TransferByteCounts(
         inbound: counts.byteCount(forKey: framework.receivedBytesKey),
         outbound: counts.byteCount(forKey: framework.sentBytesKey)

@@ -236,17 +236,17 @@ private enum MenuBarAgentPositionStore {
     )
   }
 
+  static func autosaveName(prefix: String, suffix: String) -> String {
+    return "\(prefix)\(suffix)"
+  }
+
   static func setPositions(
-    ofStatusItemsWithAutosaveNames autosaveNames: [String],
+    ofStatusItemsWithAutosaveNamePrefix prefix: String,
+    suffixes: [String],
     leftOfStatusItemWithAutosaveName referenceAutosaveName: String,
-    replacingAutosaveNamePrefix prefix: String,
     maximumIncrement: Double
   ) -> PositionUpdateResult {
-    precondition(
-      autosaveNames.allSatisfy { $0.hasPrefix(prefix) },
-      "All autosave names must match the replaced prefix."
-    )
-
+    let autosaveNames = suffixes.map { autosaveName(prefix: prefix, suffix: $0) }
     let domain = preferencesPath as CFString
 
     // Read through CFPreferences before writing so we merge against `cfprefsd`'s latest table rather than risking
@@ -1545,17 +1545,36 @@ private final class MenuBarItemVisibilityController {
       }
     }
 
-    var spacerStatusItems: [NSStatusItem] = []
+    private(set) var spacerStatusItems: [NSStatusItem] = []
     var liveActivitySuppression: LiveActivitySuppression?
     var appliedLayout: StatusItemLayout?
-    var pendingLayoutUpdate: (task: Task<Void, Never>, request: LayoutUpdateRequest)?
 
-    init(liveActivitySuppression: LiveActivitySuppression?) {
-      self.liveActivitySuppression = liveActivitySuppression
-    }
+    private var pendingLayoutUpdate: (task: Task<Void, Never>, request: LayoutUpdateRequest)?
 
     isolated deinit {
       invalidate()
+    }
+
+    func scheduleLayoutUpdate(
+      for request: LayoutUpdateRequest,
+      operation: @escaping @MainActor (LayoutUpdateRequest) async -> Void
+    ) {
+      // Preserve the stricter delay, display-layout wait, and unconditional requirement of any superseded update so a
+      // brief overflow event cannot cut short a pending display-reset measurement.
+      let effectiveRequest = pendingLayoutUpdate?.request.merged(with: request) ?? request
+
+      pendingLayoutUpdate?.task.cancel()
+      self.pendingLayoutUpdate = (
+        task: Task { [weak self] in
+          await operation(effectiveRequest)
+
+          // A superseded update is cancelled before its replacement is stored; do not clear the replacement.
+          if !Task.isCancelled {
+            self?.pendingLayoutUpdate = nil
+          }
+        },
+        request: effectiveRequest
+      )
     }
 
     func reconcileSpacerStatusItems(lengths: [Int]) {
@@ -1588,6 +1607,7 @@ private final class MenuBarItemVisibilityController {
 
       removeSpacerStatusItems()
 
+      self.liveActivitySuppression = nil
       self.appliedLayout = nil
       self.pendingLayoutUpdate = nil
     }
@@ -1616,6 +1636,46 @@ private final class MenuBarItemVisibilityController {
     }
   }
 
+  private enum State {
+    case active(ActiveState)
+    case invalidated
+  }
+
+  @MainActor
+  private final class ActiveState {
+    let overflowMonitor: MenuBarAgentOverflowMonitor
+    let boundaryStatusItem: NSStatusItem
+    let observationTasks: [Task<Void, Never>]
+    var hidingSession: HidingSession?
+
+    var ownStatusItems: [NSStatusItem] { [boundaryStatusItem] + (hidingSession?.spacerStatusItems ?? []) }
+
+    init(
+      overflowMonitor: MenuBarAgentOverflowMonitor,
+      boundaryStatusItem: NSStatusItem,
+      observationTasks: [Task<Void, Never>]
+    ) {
+      self.overflowMonitor = overflowMonitor
+      self.boundaryStatusItem = boundaryStatusItem
+      self.observationTasks = observationTasks
+    }
+
+    func endHidingSession() {
+      hidingSession?.invalidate()
+      self.hidingSession = nil
+    }
+
+    func invalidate() {
+      for task in observationTasks {
+        task.cancel()
+      }
+
+      overflowMonitor.terminate()
+      endHidingSession()
+      NSStatusBar.system.removeStatusItem(boundaryStatusItem)
+    }
+  }
+
   private static let boundaryStatusItemAutosaveName = "Boundary"
   private static let spacerStatusItemAutosaveNamePrefix = "Spacer-"
   private static let maximumPositionIncrement = 0.01
@@ -1630,12 +1690,7 @@ private final class MenuBarItemVisibilityController {
   private let startDate = Date.now
   private let skyLightFramework: SkyLightFramework
   private let menuBarClientCoreFramework: MenuBarClientCoreFramework?
-  private let overflowMonitor: MenuBarAgentOverflowMonitor
-  private let boundaryStatusItem: NSStatusItem
-  private var hidingSession: HidingSession?
-  private var observationTask: Task<Void, Never>?
-
-  private var ownStatusItems: [NSStatusItem] { [boundaryStatusItem] + (hidingSession?.spacerStatusItems ?? []) }
+  private var state: State = .invalidated
 
   init(shouldSuppressLiveActivityItems: Bool) throws {
     guard
@@ -1657,64 +1712,87 @@ private final class MenuBarItemVisibilityController {
 
     self.skyLightFramework = skyLightFramework
     self.menuBarClientCoreFramework = menuBarClientCoreFramework
-    self.overflowMonitor = overflowMonitor
 
     let boundaryStatusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     boundaryStatusItem.autosaveName = Self.boundaryStatusItemAutosaveName
     boundaryStatusItem.behavior = .terminationOnRemoval
     boundaryStatusItem.button?.alphaValue = 0.5
-
-    self.boundaryStatusItem = boundaryStatusItem
-
     boundaryStatusItem.button?.target = self
     boundaryStatusItem.button?.action = #selector(hideMenuBarItems)
 
-    self.observationTask = Task { [weak self] in
-      await withDiscardingTaskGroup { group in
-        group.addTask {
+    let wakeNotifications: [(center: NotificationCenter, name: Notification.Name)] = [
+      (NSWorkspace.shared.notificationCenter, NSWorkspace.didWakeNotification),
+      (NSWorkspace.shared.notificationCenter, NSWorkspace.screensDidWakeNotification),
+      (DistributedNotificationCenter.default(), Notification.Name("com.apple.screenIsUnlocked"))
+    ]
+    // Use separate `@MainActor` tasks instead of `withDiscardingTaskGroup` as nonisolated `group.addTask` bounces every
+    // event through the cooperative pool. `group.addTask { @MainActor [weak self] in }` hits a Swift 6.4 `-O -wmo`
+    // region-based isolation compiler bug.
+    let observationTasks =
+      [
+        Task { [weak self] in
           for await _ in overflowMonitor.events {
-            await self?.scheduleLayoutUpdateIfOverflowing()
-          }
-        }
+            guard let self else {
+              break
+            }
 
-        group.addTask {
+            scheduleLayoutUpdateIfOverflowing()
+          }
+        },
+        Task { [weak self] in
           for await _ in positionStoreChanges {
-            await self?.handlePositionStoreChange()
-          }
-        }
+            guard let self else {
+              break
+            }
 
-        group.addTask {
+            handlePositionStoreChange()
+          }
+        },
+        Task { [weak self] in
           for await _ in NotificationCenter.default.notifications(
             named: NSApplication.didChangeScreenParametersNotification
           ) {
-            await self?.scheduleLayoutUpdateAfterDisplayReset()
-          }
-        }
+            guard let self else {
+              break
+            }
 
-        group.addTask {
+            scheduleLayoutUpdateAfterDisplayReset()
+          }
+        },
+        Task { [weak self] in
           // Private AppKit notification posted when the active display changes (e.g. focus moves to another display).
           // Only trigger a conditional update so switching displays does not rebuild spacers unless the `«` overflow
           // indicator appears.
           for await _ in NSWorkspace.shared.notificationCenter.notifications(
             named: Notification.Name("NSWorkspaceActiveDisplayDidChangeNotification")
           ) {
-            await self?.scheduleLayoutUpdateIfOverflowing()
+            guard let self else {
+              break
+            }
+
+            scheduleLayoutUpdateIfOverflowing()
           }
         }
-
-        for wakeNotification in [
-          (center: NSWorkspace.shared.notificationCenter, name: NSWorkspace.didWakeNotification),
-          (center: NSWorkspace.shared.notificationCenter, name: NSWorkspace.screensDidWakeNotification),
-          (center: DistributedNotificationCenter.default(), name: Notification.Name("com.apple.screenIsUnlocked"))
-        ] {
-          group.addTask {
-            for await _ in wakeNotification.center.notifications(named: wakeNotification.name) {
-              await self?.scheduleLayoutUpdateAfterDisplayReset()
+      ]
+      + wakeNotifications.map { wakeNotification in
+        Task { [weak self] in
+          for await _ in wakeNotification.center.notifications(named: wakeNotification.name) {
+            guard let self else {
+              break
             }
+
+            scheduleLayoutUpdateAfterDisplayReset()
           }
         }
       }
-    }
+
+    self.state = .active(
+      ActiveState(
+        overflowMonitor: overflowMonitor,
+        boundaryStatusItem: boundaryStatusItem,
+        observationTasks: observationTasks
+      )
+    )
 
     // Leave menu bar items visible on first run so the boundary status item can be positioned before hiding.
     if MenuBarAgentPositionStore.position(ofStatusItemWithAutosaveName: Self.boundaryStatusItemAutosaveName) != nil {
@@ -1729,23 +1807,29 @@ private final class MenuBarItemVisibilityController {
   }
 
   func showMenuBarItems() {
-    endHidingSession()
-
-    boundaryStatusItem.length = NSStatusItem.variableLength
-    boundaryStatusItem.button?.title = "􂉏"
-    boundaryStatusItem.button?.isEnabled = true
-  }
-
-  @objc func hideMenuBarItems() {
-    guard hidingSession == nil else {
+    guard case .active(let activeState) = state else {
       return
     }
 
-    boundaryStatusItem.button?.title = ""
-    boundaryStatusItem.button?.isEnabled = false
+    activeState.endHidingSession()
 
-    self.hidingSession = HidingSession(liveActivitySuppression: startLiveActivitySuppression())
+    activeState.boundaryStatusItem.length = NSStatusItem.variableLength
+    activeState.boundaryStatusItem.button?.title = "􂉏"
+    activeState.boundaryStatusItem.button?.isEnabled = true
+  }
 
+  @objc func hideMenuBarItems() {
+    guard case .active(let activeState) = state, activeState.hidingSession == nil else {
+      return
+    }
+
+    let hidingSession = HidingSession()
+
+    activeState.boundaryStatusItem.button?.title = ""
+    activeState.boundaryStatusItem.button?.isEnabled = false
+    activeState.hidingSession = hidingSession
+
+    startLiveActivitySuppression(for: hidingSession)
     // Measure immediately to avoid waiting ~0.5–0.8 s for suppressed Live Activity items to animate out. A temporarily
     // overestimated reservation on a notched display can reduce app-menu clearance on other displays; if a boundary or
     // spacer status item overflows, the overflow monitor triggers a fresh measurement.
@@ -1753,7 +1837,11 @@ private final class MenuBarItemVisibilityController {
   }
 
   func toggleMenuBarItemVisibility() {
-    if hidingSession != nil {
+    guard case .active(let activeState) = state else {
+      return
+    }
+
+    if activeState.hidingSession != nil {
       showMenuBarItems()
     } else {
       hideMenuBarItems()
@@ -1761,28 +1849,30 @@ private final class MenuBarItemVisibilityController {
   }
 
   func invalidate() {
-    guard let observationTask else {
+    guard case .active(let activeState) = state else {
       return
     }
 
-    observationTask.cancel()
-    overflowMonitor.terminate()
-    endHidingSession()
-    NSStatusBar.system.removeStatusItem(boundaryStatusItem)
+    self.state = .invalidated
 
-    self.observationTask = nil
+    activeState.invalidate()
   }
 
   func logDiagnosticReport() {
+    guard case .active(let activeState) = state else {
+      return
+    }
+
+    let ownStatusItems = activeState.ownStatusItems
     let positions = MenuBarAgentPositionStore.positions(
       ofStatusItemsWithAutosaveNames: ownStatusItems.compactMap(\.autosaveName)
     )
-    let isHiding = hidingSession != nil
+    let isHiding = activeState.hidingSession != nil
     let liveActivitySuppressionDescription =
       menuBarClientCoreFramework == nil
       ? "disabled"
-      : (hidingSession?.liveActivitySuppression?.diagnosticDescription ?? "inactive")
-    let appliedLayout = hidingSession?.appliedLayout
+      : (activeState.hidingSession?.liveActivitySuppression?.diagnosticDescription ?? "inactive")
+    let appliedLayout = activeState.hidingSession?.appliedLayout
     let targetLengths = appliedLayout?.statusItemLengths.rightToLeft ?? []
 
     var lines = [
@@ -1827,7 +1917,7 @@ private final class MenuBarItemVisibilityController {
   }
 
   private func handlePositionStoreChange() {
-    guard let hidingSession else {
+    guard case .active(let activeState) = state, let hidingSession = activeState.hidingSession else {
       return
     }
 
@@ -1868,7 +1958,7 @@ private final class MenuBarItemVisibilityController {
     maximumWaitForAllMenuBarLayouts: Duration = .zero,
     requiresOwnStatusItemOverflow: Bool = false
   ) {
-    guard let hidingSession else {
+    guard case .active(let activeState) = state, let hidingSession = activeState.hidingSession else {
       return
     }
 
@@ -1877,31 +1967,17 @@ private final class MenuBarItemVisibilityController {
       maximumWaitForAllMenuBarLayouts: maximumWaitForAllMenuBarLayouts,
       requiresOwnStatusItemOverflow: requiresOwnStatusItemOverflow
     )
-    // Preserve the stricter delay, display-layout wait, and unconditional requirement of any superseded update so a
-    // brief overflow event cannot cut short a pending display-reset measurement.
-    let effectiveRequest = hidingSession.pendingLayoutUpdate?.request.merged(with: requestedUpdate) ?? requestedUpdate
 
-    hidingSession.pendingLayoutUpdate?.task.cancel()
-    hidingSession.pendingLayoutUpdate = (
-      task: Task { [weak self, weak hidingSession] in
-        guard let hidingSession else {
-          return
-        }
+    hidingSession.scheduleLayoutUpdate(for: requestedUpdate) { [weak self, weak hidingSession] effectiveRequest in
+      guard let hidingSession else {
+        return
+      }
 
-        await self?.performLayoutUpdate(for: effectiveRequest, in: hidingSession)
-      },
-      request: effectiveRequest
-    )
+      await self?.performLayoutUpdate(for: effectiveRequest, in: hidingSession)
+    }
   }
 
   private func performLayoutUpdate(for request: LayoutUpdateRequest, in session: HidingSession) async {
-    defer {
-      // A superseded update is cancelled before its replacement is stored; do not clear the replacement.
-      if !Task.isCancelled {
-        session.pendingLayoutUpdate = nil
-      }
-    }
-
     guard
       let menuBarLayouts = await settledMenuBarLayouts(for: request),
       !menuBarLayouts.isEmpty,
@@ -2023,11 +2099,17 @@ private final class MenuBarItemVisibilityController {
   }
 
   private func ownStatusItemWidthCounts() -> [Int: Int] {
-    return MenuBarAgentLayoutInspector.widthCounts(from: ownStatusItems.compactMap { $0.button?.window?.frame.width })
+    guard case .active(let activeState) = state else {
+      return [:]
+    }
+
+    return MenuBarAgentLayoutInspector.widthCounts(
+      from: activeState.ownStatusItems.compactMap { $0.button?.window?.frame.width }
+    )
   }
 
   private func applyLayout(_ layout: StatusItemLayout, to session: HidingSession) {
-    guard hidingSession === session else {
+    guard case .active(let activeState) = state, activeState.hidingSession === session else {
       return
     }
 
@@ -2049,7 +2131,7 @@ private final class MenuBarItemVisibilityController {
       session.removeSpacerStatusItems()
       session.appliedLayout = nil
 
-      boundaryStatusItem.length = NSStatusItem.variableLength
+      activeState.boundaryStatusItem.length = NSStatusItem.variableLength
 
       return
     }
@@ -2057,16 +2139,16 @@ private final class MenuBarItemVisibilityController {
     session.reconcileSpacerStatusItems(lengths: layout.statusItemLengths.spacers)
     session.appliedLayout = layout
 
-    for (statusItem, width) in zip(ownStatusItems, layout.statusItemLengths.rightToLeft) {
+    for (statusItem, width) in zip(activeState.ownStatusItems, layout.statusItemLengths.rightToLeft) {
       setWindowWidth(of: statusItem, to: CGFloat(width))
     }
   }
 
   private func setSpacerStatusItemPositions(count: Int) -> MenuBarAgentPositionStore.PositionUpdateResult {
     return MenuBarAgentPositionStore.setPositions(
-      ofStatusItemsWithAutosaveNames: (0..<count).map(Self.spacerStatusItemAutosaveName),
+      ofStatusItemsWithAutosaveNamePrefix: Self.spacerStatusItemAutosaveNamePrefix,
+      suffixes: (0..<count).map(Self.spacerStatusItemAutosaveNameSuffix(index:)),
       leftOfStatusItemWithAutosaveName: Self.boundaryStatusItemAutosaveName,
-      replacingAutosaveNamePrefix: Self.spacerStatusItemAutosaveNamePrefix,
       maximumIncrement: Self.maximumPositionIncrement
     )
   }
@@ -2092,54 +2174,62 @@ private final class MenuBarItemVisibilityController {
     showMenuBarItems()
   }
 
-  private func startLiveActivitySuppression() -> HidingSession.LiveActivitySuppression? {
-    guard menuBarClientCoreFramework != nil else {
-      return nil
+  private func startLiveActivitySuppression(for session: HidingSession) {
+    guard let menuBarClientCoreFramework else {
+      return
     }
 
     // Holding an unrestricted `MBAssessmentModeAssertion` suppresses Live Activity items such as "System & App
     // Protection Override" on every display, including notched displays where spacers cannot hide them. The AV Controls
     // Live Activity (camera/mic/screen recording) item stays visible during an assertion, so right-of-notch Live
     // Activity item reservation is still needed.
-    return .activating(
-      Task { [weak self] in
-        guard let menuBarClientCoreFramework = self?.menuBarClientCoreFramework else {
-          return
-        }
-
+    session.liveActivitySuppression = .activating(
+      Task { [weak self, weak session] in
         do {
           let assertion = try await menuBarClientCoreFramework.activateUnrestrictedAssessmentMode()
 
-          guard let hidingSession = self?.hidingSession else {
+          guard
+            let self,
+            let session,
+            case .active(let activeState) = state,
+            activeState.hidingSession === session
+          else {
             assertion.invalidate()
             return
           }
 
-          hidingSession.liveActivitySuppression = .active(assertion)
+          session.liveActivitySuppression = .active(assertion)
 
         } catch is CancellationError {
           return
 
         } catch {
-          guard let hidingSession = self?.hidingSession else {
+          guard
+            let self,
+            let session,
+            case .active(let activeState) = state,
+            activeState.hidingSession === session
+          else {
             return
           }
 
           Log.error("Failed to suppress Live Activity items: \(error.localizedDescription)")
 
-          hidingSession.liveActivitySuppression = .failed(error.localizedDescription)
+          session.liveActivitySuppression = .failed(error.localizedDescription)
         }
       }
     )
   }
 
-  private func endHidingSession() {
-    hidingSession?.invalidate()
-    self.hidingSession = nil
+  private static func spacerStatusItemAutosaveName(index: Int) -> String {
+    return MenuBarAgentPositionStore.autosaveName(
+      prefix: spacerStatusItemAutosaveNamePrefix,
+      suffix: spacerStatusItemAutosaveNameSuffix(index: index)
+    )
   }
 
-  private static func spacerStatusItemAutosaveName(index: Int) -> String {
-    return "\(spacerStatusItemAutosaveNamePrefix)\(index)"
+  private static func spacerStatusItemAutosaveNameSuffix(index: Int) -> String {
+    return String(index)
   }
 }
 
@@ -2161,8 +2251,8 @@ private final class AppDelegate: NSObject, AgentDelegate {
   }
 
   func applicationWillTerminate(_ notification: Notification) {
-    // Tear down synchronously before exit; an in-flight layout update can retain the controller past `= nil` and defer
-    // `deinit`, which would orphan the `log stream` child process.
+    // Tear down synchronously before exit as an in-flight layout update can retain the controller past `= nil` and
+    // defer `deinit`, which would orphan the `log stream` child process.
     menuBarItemVisibilityController?.invalidate()
     self.menuBarItemVisibilityController = nil
   }

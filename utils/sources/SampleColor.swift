@@ -442,14 +442,9 @@ private final class LiveColorPreview {
     let screen: NSScreen
   }
 
-  private struct Session {
-    private static let minimumCaptureInterval: Duration = .milliseconds(25)
-    private static let idleCaptureInterval: Duration = .milliseconds(100)
-
-    let pollTimer: any DispatchSourceTimer
+  @MainActor
+  private final class Session {
     let captureConnection: SkyLightFramework.Connection
-    let screenParametersObservationTask: Task<Void, Never>
-    let activity: any NSObjectProtocol
     var pollSchedule: PollSchedule = .idle
     var lastDisplayID: CGDirectDisplayID?
     var loupeWindowID: CGWindowID?
@@ -459,6 +454,41 @@ private final class LiveColorPreview {
     var lastLabelSize: CGSize = .zero
     var lastMoveTime: ContinuousClock.Instant?
     var lastCapture: (location: PixelCapture.Location, time: ContinuousClock.Instant)?
+
+    private static let minimumCaptureInterval: Duration = .milliseconds(25)
+    private static let idleCaptureInterval: Duration = .milliseconds(100)
+
+    private let pollTimer: any DispatchSourceTimer
+    private let screenParametersObservationTask: Task<Void, Never>
+    private let activity: any NSObjectProtocol
+
+    init(
+      pollTimer: any DispatchSourceTimer,
+      captureConnection: SkyLightFramework.Connection,
+      screenParametersObservationTask: Task<Void, Never>,
+      activity: any NSObjectProtocol
+    ) {
+      self.pollTimer = pollTimer
+      self.captureConnection = captureConnection
+      self.screenParametersObservationTask = screenParametersObservationTask
+      self.activity = activity
+    }
+
+    isolated deinit {
+      pollTimer.cancel()
+      screenParametersObservationTask.cancel()
+      ProcessInfo.processInfo.endActivity(activity)
+    }
+
+    func updatePollSchedule(_ desiredSchedule: PollSchedule) {
+      guard desiredSchedule != pollSchedule else {
+        return
+      }
+
+      desiredSchedule.apply(to: pollTimer)
+
+      self.pollSchedule = desiredSchedule
+    }
 
     func needsCapture(at location: PixelCapture.Location, now: ContinuousClock.Instant) -> Bool {
       guard let lastCapture else {
@@ -575,14 +605,7 @@ private final class LiveColorPreview {
   }
 
   private func endSession() {
-    if let session {
-      session.pollTimer.cancel()
-      session.screenParametersObservationTask.cancel()
-      ProcessInfo.processInfo.endActivity(session.activity)
-    }
-
     window.orderOut(nil)
-
     self.session = nil
   }
 
@@ -669,13 +692,7 @@ private final class LiveColorPreview {
   }
 
   private func updatePollSchedule(_ desiredSchedule: PollSchedule) {
-    guard let currentSession = session, desiredSchedule != currentSession.pollSchedule else {
-      return
-    }
-
-    desiredSchedule.apply(to: currentSession.pollTimer)
-
-    self.session?.pollSchedule = desiredSchedule
+    session?.updatePollSchedule(desiredSchedule)
   }
 
   private func repositionLabel(for loupe: Loupe, syncingAppKitFrame: Bool = false) {
