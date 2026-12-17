@@ -773,6 +773,8 @@ set_system_hotkey 263 "false" 65535 80 10354688 # Disable Ask Siri about active 
 set_system_hotkey 64 "false" 32 49 1048576      # Disable Show Spotlight search
 set_system_hotkey 65 "false" 32 49 1572864      # Disable Show Finder search window
 
+defaults_write pbs NSServicesStatus -dict-add "com.apple.Terminal - Search man Page Index in Terminal - searchManPages" "<dict><key>key_equivalent</key><string></string></dict>" # Remove keyboard shortcut for "Search man Page Index in Terminal" service
+
 write_file "${HOME}/Library/DefaultKeyBinding.dict" <<-"EOF"
 	{
 	  "@\U007F" = (
