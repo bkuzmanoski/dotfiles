@@ -14,6 +14,19 @@ hs.hotkey.setLogLevel("error")
 hs.logger.setGlobalLogLevel("error")
 hs.window.animationDuration = 0
 
+-- hs.window.filter can call watcher:start() after the target process has exited; element() is then nil and
+-- uielement.lua throws "attempt to index a nil value". Must be patched before any window filter is created.
+local uielementWatcherMetatable = hs.getObjectMetatable("hs.uielement.watcher")
+local originalUIElementWatcherStart = uielementWatcherMetatable.start
+
+uielementWatcherMetatable.start = function(self, events)
+  if not self:element() then
+    return self
+  end
+
+  return originalUIElementWatcherStart(self, events)
+end
+
 utils.createSpaces(settings.numberOfSpaces)
 
 hs.execute("${HOME}/.dotfiles/utils/run_util.sh --background --efficiency AutoLaunchCoreEQ")
