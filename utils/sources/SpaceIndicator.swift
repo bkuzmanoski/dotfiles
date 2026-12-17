@@ -1,4 +1,4 @@
-// Shared: Agent CGError Log NSRunningApplication NSStatusItem SkyLightFramework Spaces WindowInfo
+// Shared: Agent CGError DisplaySpaces Log NSRunningApplication NSScreen NSStatusItem SkyLightFramework WindowInfo
 
 import SwiftUI
 import Synchronization

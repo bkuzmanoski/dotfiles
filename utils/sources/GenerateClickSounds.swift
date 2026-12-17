@@ -1,4 +1,4 @@
-// Shared: CommandLineOptions Comparable Log
+// Shared: CommandLineOptions Comparable Data Log
 
 // Renders ClickSoundEffects WAVs from cuelume's "select" cue (https://cuelume-site.pages.dev, MIT, Daniel Belyi).
 
@@ -14,12 +14,6 @@ private enum Configuration {
   static let defaultUpPitch = 1.03
   static let defaultUpGapMilliseconds = 110.0
   static let defaultGainDecibels = 14.0
-}
-
-private extension Data {
-  mutating func appendLittleEndian<Value: FixedWidthInteger>(_ value: Value) {
-    Swift.withUnsafeBytes(of: value.littleEndian) { append(contentsOf: $0) }
-  }
 }
 
 private enum FilterType {

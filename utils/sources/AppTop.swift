@@ -1,4 +1,4 @@
-// Shared: CommandLineOptions Comparable FixedPointFormatStyle Log MachTimebase PrivateFramework ProcessSignals
+// Shared: CommandLineOptions Comparable FileDescriptor FormatStyle Log MachTimebase PrivateFramework ProcessSignals
 // Shared: RunningProcess String
 
 import AppKit
@@ -20,23 +20,6 @@ private extension FilePath {
     }
 
     return bundleComponent.string
-  }
-}
-
-private extension FileDescriptor {
-  func waitUntilReadable(timeout: Duration) -> Bool {
-    var pollDescriptor = pollfd(fd: rawValue, events: Int16(POLLIN), revents: 0)
-    return poll(&pollDescriptor, 1, Int32((timeout / .milliseconds(1)).rounded(.up))) > 0
-  }
-
-  func read(appendingTo bytes: inout [UInt8]) -> Int {
-    return withUnsafeTemporaryAllocation(byteCount: 256, alignment: 1) { buffer in
-      let bytesRead = (try? read(into: buffer)) ?? 0
-
-      bytes.append(contentsOf: buffer[..<bytesRead])
-
-      return bytesRead
-    }
   }
 }
 
@@ -77,12 +60,12 @@ private extension UnsignedInteger {
 }
 
 private extension Double {
-  func divided(by divisor: Double) -> Double? {
-    return divisor > 0 ? self / divisor : nil
-  }
-
   func percentage(of total: Double) -> Double? {
-    return divided(by: total).map { $0 * 100 }
+    guard total > 0 else {
+      return nil
+    }
+
+    return self / total * 100
   }
 }
 
@@ -342,11 +325,17 @@ private struct TransferRates {
     self.outboundBytesPerSecond = outboundBytesPerSecond
   }
 
-  init(byteCounts: TransferByteCounts, elapsed: Duration) {
-    let elapsedSeconds = elapsed / .seconds(1)
+  init(byteCounts: TransferByteCounts, elapsed elapsedDuration: Duration) {
+    guard elapsedDuration > .zero else {
+      self.init(inboundBytesPerSecond: 0, outboundBytesPerSecond: 0)
+      return
+    }
+
+    let elapsedSeconds = elapsedDuration / .seconds(1)
+
     self.init(
-      inboundBytesPerSecond: Double(byteCounts.inbound).divided(by: elapsedSeconds) ?? 0,
-      outboundBytesPerSecond: Double(byteCounts.outbound).divided(by: elapsedSeconds) ?? 0
+      inboundBytesPerSecond: Double(byteCounts.inbound) / elapsedSeconds,
+      outboundBytesPerSecond: Double(byteCounts.outbound) / elapsedSeconds
     )
   }
 }
@@ -555,10 +544,6 @@ private struct SystemUsageSampler {
   }
 }
 
-// swift-format-ignore: AlwaysUseLowerCamelCase
-@_silgen_name("responsibility_get_pid_responsible_for_pid")
-func responsibility_get_pid_responsible_for_pid(_ processIdentifier: pid_t) -> pid_t
-
 private extension RunningProcess {
   struct UsageSample {
     let startTime: UInt64
@@ -592,16 +577,6 @@ private extension RunningProcess {
     }
 
     return localizedName
-  }
-
-  var responsibleProcess: RunningProcess? {
-    let responsibleProcessIdentifier = responsibility_get_pid_responsible_for_pid(processIdentifier)
-
-    guard responsibleProcessIdentifier > 0, responsibleProcessIdentifier != processIdentifier else {
-      return nil
-    }
-
-    return RunningProcess(processIdentifier: responsibleProcessIdentifier)
   }
 
   func usageSample() throws(Errno) -> UsageSample {
@@ -1662,8 +1637,8 @@ private struct AbbreviatedByteCountFormatStyle: FormatStyle {
 }
 
 private extension FormatStyle where Self == AbbreviatedByteCountFormatStyle {
-  static var abbreviatedByteCount: AbbreviatedByteCountFormatStyle { AbbreviatedByteCountFormatStyle(isRate: false) }
-  static var abbreviatedByteRate: AbbreviatedByteCountFormatStyle { AbbreviatedByteCountFormatStyle(isRate: true) }
+  static var abbreviatedByteCount: Self { AbbreviatedByteCountFormatStyle(isRate: false) }
+  static var abbreviatedByteRate: Self { AbbreviatedByteCountFormatStyle(isRate: true) }
 }
 
 private struct TableColumn {
@@ -1933,7 +1908,7 @@ private enum ThreadColumn: TableColumnSet {
     return visibleColumns.map { column in
       switch column {
       case .identifier:
-        TextCell("0x\(String(thread.threadIdentifier, radix: 16))")
+        TextCell("0x\(thread.threadIdentifier.formatted(.hex()))")
 
       case .name:
         thread.name.map { TextCell($0) } ?? TextCell("Unnamed", emphasis: .deemphasized)
@@ -2685,7 +2660,7 @@ private final class TerminalSession {
         break
       }
 
-      guard FileDescriptor.standardInput.read(appendingTo: &reply) > 0 else {
+      if (try? FileDescriptor.standardInput.read(appendingTo: &reply)) ?? 0 == 0 {
         break
       }
     }
@@ -2725,7 +2700,7 @@ private enum KeyboardCommand: Equatable {
     var input: [UInt8] = []
 
     repeat {
-      guard fileDescriptor.read(appendingTo: &input) > 0 else {
+      if (try? fileDescriptor.read(appendingTo: &input)) ?? 0 == 0 {
         return input.isEmpty ? nil : commands(in: input)
       }
     } while endsWithIncompleteEscapeSequence(input)
@@ -2901,7 +2876,7 @@ private final class AppController {
     case keyboardCommands([KeyboardCommand])
     case quit
 
-    static func events(pendingInput: [UInt8]) -> AsyncStream<Event> {
+    static func events(processSignals: AsyncStream<Int32>, pendingInput: [UInt8]) -> AsyncStream<Event> {
       let (stream, continuation) = AsyncStream.makeStream(of: Event.self)
       let pendingCommands = KeyboardCommand.commands(in: pendingInput)
 
@@ -2910,7 +2885,7 @@ private final class AppController {
       }
 
       let processSignalsTask = Task {
-        for await signal in ProcessSignals.signals(SIGINT, SIGTERM, SIGHUP, SIGWINCH, SIGTSTP) {
+        for await signal in processSignals {
           switch signal {
           case SIGWINCH: continuation.yield(.redraw)
           case SIGTSTP: continuation.yield(.suspend)
@@ -2969,6 +2944,11 @@ private final class AppController {
   }
 
   func run() async {
+    // Register signal handlers synchronously before activating the terminal so termination signals arriving during
+    // terminal setup and capability detection are buffered and run teardown instead of terminating with raw mode left
+    // active. Keep keyboard read source setup after activation to avoid competing with capability-query reads.
+    let processSignals = ProcessSignals.signals(SIGINT, SIGTERM, SIGHUP, SIGWINCH, SIGTSTP)
+
     terminalSession.activate()
 
     defer {
@@ -2984,7 +2964,7 @@ private final class AppController {
       refreshTask?.cancel()
     }
 
-    for await event in Event.events(pendingInput: terminalSession.takePendingInput()) {
+    for await event in Event.events(processSignals: processSignals, pendingInput: terminalSession.takePendingInput()) {
       switch event {
       case .redraw: draw()
       case .suspend: suspend()

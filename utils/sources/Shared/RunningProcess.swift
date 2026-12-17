@@ -3,6 +3,10 @@
 import Darwin
 import System
 
+// swift-format-ignore: AlwaysUseLowerCamelCase
+@_silgen_name("responsibility_get_pid_responsible_for_pid")
+private func responsibility_get_pid_responsible_for_pid(_ processIdentifier: pid_t) -> pid_t
+
 struct RunningProcess: Sendable {
   struct BSDInfo: Equatable, Sendable {
     let commandName: String
@@ -48,6 +52,16 @@ struct RunningProcess: Sendable {
   }
 
   var parentProcess: RunningProcess? { bsdInfo?.parentProcessIdentifier.map(RunningProcess.init(processIdentifier:)) }
+
+  var responsibleProcess: RunningProcess? {
+    let responsibleProcessIdentifier = responsibility_get_pid_responsible_for_pid(processIdentifier)
+
+    guard responsibleProcessIdentifier > 0, responsibleProcessIdentifier != processIdentifier else {
+      return nil
+    }
+
+    return RunningProcess(processIdentifier: responsibleProcessIdentifier)
+  }
 
   var arguments: [String]? {
     var managementInformationBase = [CTL_KERN, KERN_PROCARGS2, processIdentifier]

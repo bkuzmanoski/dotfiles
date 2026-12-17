@@ -1,11 +1,12 @@
-// Shared: Comparable EventTap Log NSScreen Permission SingleInstanceLock SkyLightFramework Spaces
+// Shared: CGPoint CommandLineOptions Comparable DisplaySpaces EventTap Log NSAttributedString NSScreen Permission
+// Shared: SingleInstanceLock SkyLightFramework
 
 import ScreenCaptureKit
 import System
 
 private enum Configuration {
   static let subsystem = "industries.britown.MeasurePixels"
-  static let screenOverlayColor: NSColor = .black.withAlphaComponent(0.1)
+  static let singleModeScreenOverlayColor: NSColor = .black.withAlphaComponent(0.1)
   static let measurementLineColor: NSColor = .systemRed
   static let measurementAreaColor: NSColor = .systemRed.withAlphaComponent(0.15)
   static let spanMeasurementLineEndCapLength: CGFloat? = 3.0
@@ -75,8 +76,15 @@ private enum Measurement: Equatable {
 
   var formattedString: String {
     switch self {
-    case .region(let measurement): return measurement.formattedString
-    case .span(let measurement): return measurement.formattedString
+    case .region(let measurement): measurement.formattedString
+    case .span(let measurement): measurement.formattedString
+    }
+  }
+
+  func offsetBy(dx: CGFloat = 0, dy: CGFloat = 0) -> Measurement {
+    switch self {
+    case .region(let measurement): return .region(measurement.offsetBy(dx: dx, dy: dy))
+    case .span(let measurement): return .span(measurement.offsetBy(dx: dx, dy: dy))
     }
   }
 }
@@ -97,15 +105,24 @@ private struct RegionMeasurement: Equatable {
     ).integral
   }
 
+  // `rect` rounds outward to integral points, so a click without dragging at a fractional coordinate yields 1 × 1
+  // rather than 0 × 0.
+  var isSinglePoint: Bool { rect.width <= 1 && rect.height <= 1 }
   var formattedString: String { "\(rect.width.compactString) × \(rect.height.compactString)" }
 
   func extended(to endLocation: CGPoint) -> RegionMeasurement {
     return RegionMeasurement(startLocation: self.startLocation, endLocation: endLocation)
   }
+
+  func offsetBy(dx: CGFloat = 0, dy: CGFloat = 0) -> RegionMeasurement {
+    return RegionMeasurement(
+      startLocation: startLocation.offsetBy(dx: dx, dy: dy),
+      endLocation: endLocation.offsetBy(dx: dx, dy: dy)
+    )
+  }
 }
 
 private struct SpanMeasurement: Equatable {
-  let referenceLocation: CGPoint
   let axis: Axis
   let startLocation: CGPoint
   let length: CGFloat
@@ -118,6 +135,10 @@ private struct SpanMeasurement: Equatable {
   }
 
   var formattedString: String { "\(length.compactString)" }
+
+  func offsetBy(dx: CGFloat = 0, dy: CGFloat = 0) -> SpanMeasurement {
+    return SpanMeasurement(axis: axis, startLocation: startLocation.offsetBy(dx: dx, dy: dy), length: length)
+  }
 }
 
 private typealias BGRAPixel = UInt32
@@ -150,7 +171,6 @@ private struct ScreenCapture {
     }
   }
 
-  let displayID: CGDirectDisplayID
   let width: Int
   let height: Int
   let scaleFactor: CGFloat
@@ -159,7 +179,7 @@ private struct ScreenCapture {
   private let pixelData: CFData
   private let pixelDataPointer: UnsafePointer<UInt8>
 
-  init(image: CGImage, displayID: CGDirectDisplayID, scaleFactor: CGFloat) throws {
+  init(image: CGImage, scaleFactor: CGFloat) throws {
     guard
       image.byteOrderInfo == .order32Little,
       image.alphaInfo == .premultipliedFirst,
@@ -181,7 +201,6 @@ private struct ScreenCapture {
       throw Error.missingPixelData
     }
 
-    self.displayID = displayID
     self.width = image.width
     self.height = image.height
     self.scaleFactor = scaleFactor
@@ -235,14 +254,13 @@ private extension UnsafeBufferPointer where Element == BGRAPixel {
 }
 
 private enum EdgeDetector {
-  static func detect(
-    edgesIn screenCapture: ScreenCapture,
+  static func spanMeasurement(
+    in screenCapture: ScreenCapture,
     from location: CGPoint,
     alongAxis axis: Axis,
     rgbDifferenceThreshold: Int
-  ) -> (startLocation: CGPoint, endLocation: CGPoint, length: CGFloat) {
+  ) -> SpanMeasurement {
     let pixelsPerPoint = Int(screenCapture.scaleFactor)
-
     return screenCapture.withUnsafeBGRAPixelBuffer { pixelBuffer in
       switch axis {
       case .horizontal:
@@ -295,10 +313,10 @@ private enum EdgeDetector {
         let leadingPointX = CGFloat(leadingPixelX) / screenCapture.scaleFactor
         let trailingPointX = CGFloat(trailingPixelX + 1) / screenCapture.scaleFactor
 
-        return (
-          CGPoint(x: leadingPointX, y: orthogonalPointY),
-          CGPoint(x: trailingPointX, y: orthogonalPointY),
-          trailingPointX - leadingPointX
+        return SpanMeasurement(
+          axis: axis,
+          startLocation: CGPoint(x: leadingPointX, y: orthogonalPointY),
+          length: trailingPointX - leadingPointX
         )
 
       case .vertical:
@@ -351,10 +369,10 @@ private enum EdgeDetector {
         let topPointY = CGFloat(screenCapture.height - topPixelY) / screenCapture.scaleFactor
         let bottomPointY = CGFloat(screenCapture.height - bottomPixelY - 1) / screenCapture.scaleFactor
 
-        return (
-          CGPoint(x: orthogonalPointX, y: bottomPointY),
-          CGPoint(x: orthogonalPointX, y: topPointY),
-          topPointY - bottomPointY
+        return SpanMeasurement(
+          axis: axis,
+          startLocation: CGPoint(x: orthogonalPointX, y: bottomPointY),
+          length: topPointY - bottomPointY
         )
       }
     }
@@ -363,13 +381,11 @@ private enum EdgeDetector {
 
 private enum ScreenCaptureService {
   enum Error: Swift.Error, LocalizedError {
-    case screenNotFound(CGDirectDisplayID)
     case displayNotFound(CGDirectDisplayID)
     case missingSdrImage
 
     var errorDescription: String? {
       switch self {
-      case .screenNotFound(let displayID): "Screen for display ID \(displayID) not found."
       case .displayNotFound(let displayID): "Display \(displayID) not found in shareable content."
       case .missingSdrImage: "Captured screenshot is missing SDR image representation."
       }
@@ -377,11 +393,7 @@ private enum ScreenCaptureService {
   }
 
   @concurrent
-  static func capture(displayID: CGDirectDisplayID) async throws -> ScreenCapture {
-    guard let screen = NSScreen.screen(for: displayID) else {
-      throw Error.screenNotFound(displayID)
-    }
-
+  static func capture(displayID: CGDirectDisplayID, scaleFactor: CGFloat) async throws -> ScreenCapture {
     let shareableContent = try await SCShareableContent.current
 
     guard let display = shareableContent.displays.first(where: { $0.displayID == displayID }) else {
@@ -409,7 +421,7 @@ private enum ScreenCaptureService {
       throw Error.missingSdrImage
     }
 
-    return try ScreenCapture(image: image, displayID: displayID, scaleFactor: screen.backingScaleFactor)
+    return try ScreenCapture(image: image, scaleFactor: scaleFactor)
   }
 }
 
@@ -420,7 +432,8 @@ private final class OverlayWindow: NSWindow {
 @MainActor
 private protocol MeasurementViewDelegate: AnyObject {
   func measurementView(_ view: MeasurementView, didMoveMouseTo locationInWindow: CGPoint)
-  func measurementView(_ view: MeasurementView, didClickAt locationInWindow: CGPoint)
+  func measurementView(_ view: MeasurementView, didPressMouseAt locationInWindow: CGPoint)
+  func measurementView(_ view: MeasurementView, didReleaseMouseAt locationInWindow: CGPoint)
   func measurementView(_ view: MeasurementView, didChangeModifierFlags flags: NSEvent.ModifierFlags)
   func measurementViewDidCancel(_ view: MeasurementView)
   func measurementViewDidRequestUndo(_ view: MeasurementView)
@@ -452,13 +465,9 @@ private final class MeasurementView: NSView {
       attributes: [NSAttributedString.Key: Any]
     ) {
       let attributedString = NSAttributedString(string: text, attributes: attributes)
-      let textSize = attributedString.size()
 
       self.attributedString = attributedString
-      self.size = CGSize(
-        width: ceil(textSize.width) + padding.horizontal * 2,
-        height: ceil(textSize.height) + padding.vertical * 2
-      )
+      self.size = attributedString.size(withPadding: padding)
       self.anchor = anchor
       self.preferredPosition = preferredPosition
       self.margin = margin
@@ -577,8 +586,16 @@ private final class MeasurementView: NSView {
     delegate?.measurementView(self, didMoveMouseTo: event.locationInWindow)
   }
 
+  override func mouseDragged(with event: NSEvent) {
+    delegate?.measurementView(self, didMoveMouseTo: event.locationInWindow)
+  }
+
   override func mouseDown(with event: NSEvent) {
-    delegate?.measurementView(self, didClickAt: event.locationInWindow)
+    delegate?.measurementView(self, didPressMouseAt: event.locationInWindow)
+  }
+
+  override func mouseUp(with event: NSEvent) {
+    delegate?.measurementView(self, didReleaseMouseAt: event.locationInWindow)
   }
 
   override func flagsChanged(with event: NSEvent) {
@@ -833,44 +850,18 @@ private enum AppMode: String {
 }
 
 private struct MeasurementStyle {
+  let singleModeScreenOverlayColor: NSColor
   let measurementLineColor: NSColor
   let measurementAreaColor: NSColor
   let spanMeasurementLineEndCapLength: CGFloat?
-  let labelForegroundColor: NSColor
   let labelBackgroundColor: NSColor
   let labelMargin: CGFloat
   let labelCornerRadius: CGFloat
   let labelPadding: (horizontal: CGFloat, vertical: CGFloat)
   let labelAttributes: [NSAttributedString.Key: Any]
 
-  private let screenOverlayColor: NSColor
-
-  init(
-    screenOverlayColor: NSColor = NSColor.black.withAlphaComponent(0.2),
-    measurementLineColor: NSColor = .white,
-    measurementAreaColor: NSColor = NSColor.white.withAlphaComponent(0.3),
-    spanMeasurementLineEndCapLength: CGFloat? = nil,
-    labelForegroundColor: NSColor = .white,
-    labelBackgroundColor: NSColor = NSColor.black.withAlphaComponent(0.7),
-    labelMargin: CGFloat = 4.0,
-    labelCornerRadius: CGFloat = 4.0,
-    labelPadding: (horizontal: CGFloat, vertical: CGFloat) = (6.0, 2.0),
-    labelAttributes: [NSAttributedString.Key: Any]
-  ) {
-    self.screenOverlayColor = screenOverlayColor
-    self.measurementLineColor = measurementLineColor
-    self.measurementAreaColor = measurementAreaColor
-    self.spanMeasurementLineEndCapLength = spanMeasurementLineEndCapLength
-    self.labelForegroundColor = labelForegroundColor
-    self.labelBackgroundColor = labelBackgroundColor
-    self.labelMargin = labelMargin
-    self.labelCornerRadius = labelCornerRadius
-    self.labelPadding = labelPadding
-    self.labelAttributes = labelAttributes
-  }
-
   func screenOverlayColor(for appMode: AppMode) -> NSColor {
-    return appMode == .single ? screenOverlayColor : .clear
+    return appMode == .single ? singleModeScreenOverlayColor : .clear
   }
 }
 
@@ -888,15 +879,64 @@ private final class MeasurementSession {
     }
   }
 
-  private enum MeasurementMode: Equatable {
+  private enum MeasurementMode {
     case region
-    case span(Axis)
+    case span(SpanMeasurementSession, suspendedRegionStartLocation: CGPoint?)
+  }
 
-    var isSpan: Bool {
-      switch self {
-      case .region: false
-      case .span: true
+  @MainActor
+  private final class SpanMeasurementSession {
+    enum ScreenCaptureState {
+      case capturing(Task<Void, Never>)
+      case captured(ScreenCapture)
+    }
+
+    var axis: Axis
+    private(set) var screenCaptureState: ScreenCaptureState?
+
+    init(axis: Axis) {
+      self.axis = axis
+    }
+
+    isolated deinit {
+      clearScreenCapture()
+    }
+
+    func startScreenCapture(
+      displayID: CGDirectDisplayID,
+      scaleFactor: CGFloat,
+      completionHandler: @escaping @MainActor (Result<Void, any Swift.Error>) -> Void
+    ) {
+      clearScreenCapture()
+      self.screenCaptureState = .capturing(
+        Task { [weak self] in
+          do {
+            let screenCapture = try await ScreenCaptureService.capture(displayID: displayID, scaleFactor: scaleFactor)
+
+            guard let self, !Task.isCancelled else {
+              return
+            }
+
+            self.screenCaptureState = .captured(screenCapture)
+
+            completionHandler(.success(()))
+          } catch {
+            guard !Task.isCancelled else {
+              return
+            }
+
+            completionHandler(.failure(error))
+          }
+        }
+      )
+    }
+
+    func clearScreenCapture() {
+      if case .capturing(let task) = screenCaptureState {
+        task.cancel()
       }
+
+      self.screenCaptureState = nil
     }
   }
 
@@ -909,13 +949,15 @@ private final class MeasurementSession {
   private var appMode: AppMode
   private var displayID: CGDirectDisplayID
   private var currentSpaceID: SpaceID
+  // In overlay window coordinates (Cocoa, bottom-left origin); matches `screen.localVisibleFrame` because the overlay
+  // window fills `screen.frame`.
+  private var localVisibleFrameMaxY: CGFloat
   private var observationTasks: [Task<Void, Never>] = []
-  private var screenCaptureTask: Task<Void, Never>?
-  private var screenCapture: ScreenCapture?
+  private var otherApplicationMouseEventMonitor: Any?
   private var measurementMode: MeasurementMode = .region
-  private var isPassthroughModeEnabled: Bool = false
+  private var isPassthroughModeEnabled = false
+  private var shouldCommitRegionMeasurementOnMouseUp = false
   private var lastMouseLocation: CGPoint?
-  private var lastRegionMeasurement: RegionMeasurement?
 
   private var activeMeasurement: Measurement? {
     didSet {
@@ -930,22 +972,18 @@ private final class MeasurementSession {
   }
 
   private var undoneMeasurements: [Measurement] = []
+  private var mouseLocation: CGPoint? { lastMouseLocation ?? currentMouseLocationInOverlayWindow }
 
-  private var mouseLocation: CGPoint? {
-    if let lastMouseLocation {
-      return lastMouseLocation
-    }
-
+  // `NSEvent.mouseLocation` uses global Cocoa coordinates, whereas measurements use overlay window coordinates; the two
+  // only coincide on the primary display.
+  private var currentMouseLocationInOverlayWindow: CGPoint? {
     let currentMouseLocation = NSEvent.mouseLocation
 
-    guard
-      let screen = NSScreen.screen(for: displayID),
-      NSMouseInRect(currentMouseLocation, screen.frame, false)
-    else {
+    guard NSMouseInRect(currentMouseLocation, overlayWindow.frame, false) else {
       return nil
     }
 
-    return currentMouseLocation
+    return overlayWindow.convertPoint(fromScreen: currentMouseLocation)
   }
 
   init(
@@ -990,6 +1028,7 @@ private final class MeasurementSession {
     self.appMode = appMode
     self.displayID = displayID
     self.currentSpaceID = currentSpaceID
+    self.localVisibleFrameMaxY = screen.localVisibleFrame.maxY
 
     // Use separate `@MainActor` tasks instead of `withDiscardingTaskGroup` as nonisolated `group.addTask` bounces every
     // event through the cooperative pool. `group.addTask { @MainActor [weak self] in }` hits a Swift 6.4 `-O -wmo`
@@ -1029,6 +1068,14 @@ private final class MeasurementSession {
         }
       }
 
+    // If a drag started in another app continues after exiting pass-through mode, that app keeps receiving its drag and
+    // release events instead of `MeasurementView`.
+    self.otherApplicationMouseEventMonitor = NSEvent.addGlobalMonitorForEvents(
+      matching: [.leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .leftMouseUp, .rightMouseUp, .otherMouseUp]
+    ) { [weak self] event in
+      self?.handleOtherApplicationMouseEvent(event)
+    }
+
     measurementView.delegate = self
 
     eventTap.eventHandler = { [weak self] event in
@@ -1048,7 +1095,9 @@ private final class MeasurementSession {
       task.cancel()
     }
 
-    screenCaptureTask?.cancel()
+    if let otherApplicationMouseEventMonitor {
+      NSEvent.removeMonitor(otherApplicationMouseEventMonitor)
+    }
   }
 
   func setAppMode(_ appMode: AppMode) {
@@ -1057,7 +1106,8 @@ private final class MeasurementSession {
     }
 
     self.appMode = appMode
-    self.overlayWindow.backgroundColor = measurementStyle.screenOverlayColor(for: appMode)
+
+    overlayWindow.backgroundColor = measurementStyle.screenOverlayColor(for: appMode)
 
     if appMode == .single {
       self.committedMeasurements.removeAll()
@@ -1076,17 +1126,28 @@ private final class MeasurementSession {
 
     self.displayID = displayID
     self.currentSpaceID = spaceID
+    self.localVisibleFrameMaxY = screen.localVisibleFrame.maxY
+    self.lastMouseLocation = nil
+    self.activeMeasurement = nil
+    self.committedMeasurements.removeAll()
+    self.undoneMeasurements.removeAll()
+
+    if case .span(let spanMeasurementSession, _) = measurementMode {
+      self.measurementMode = .span(spanMeasurementSession, suspendedRegionStartLocation: nil)
+    }
 
     overlayWindow.setFrame(screen.frame, display: true)
     reactivateAppIfNeeded()
-
-    if case .span = measurementMode {
-      captureScreenAndMeasureSpan()
-    }
+    recaptureScreenIfMeasuringSpan()
   }
 
   private func handleEvent(_ event: CGEvent) -> Bool {
     if event.flags.contains(.maskSecondaryFn) {
+      // Only swallow the initial fn press; subsequent modifier changes while fn is held pass through to other apps.
+      guard !isPassthroughModeEnabled else {
+        return false
+      }
+
       self.isPassthroughModeEnabled = true
 
       NSApplication.shared.hide(nil)
@@ -1096,8 +1157,29 @@ private final class MeasurementSession {
     } else if isPassthroughModeEnabled {
       self.isPassthroughModeEnabled = false
 
+      // Unhide on other displays too, where `reactivateAppIfNeeded()` skips activation.
+      NSApplication.shared.unhideWithoutActivation()
       reactivateAppIfNeeded()
-      handleMouseMoved(to: NSEvent.mouseLocation)
+
+      // Discard the pre-pass-through capture before syncing modifiers so an axis change doesn't measure stale content.
+      if case .span(let spanMeasurementSession, _) = measurementMode {
+        spanMeasurementSession.clearScreenCapture()
+      }
+
+      // Sync modifier changes that occurred while the app was hidden in pass-through mode.
+      if let modifierFlags = NSEvent(cgEvent: event)?.modifierFlags {
+        handleFlagsChanged(modifierFlags)
+      }
+
+      // Recapture screen if a span session stayed active across pass-through mode; a session just started above is
+      // already capturing.
+      if case .span(let spanMeasurementSession, _) = measurementMode, spanMeasurementSession.screenCaptureState == nil {
+        captureScreenAndMeasureSpan(in: spanMeasurementSession)
+      }
+
+      if let currentMouseLocationInOverlayWindow {
+        handleMouseMoved(to: currentMouseLocationInOverlayWindow)
+      }
 
       return true
 
@@ -1118,15 +1200,23 @@ private final class MeasurementSession {
       return
     }
 
-    guard overlayWindow.frame != screen.frame else {
+    guard overlayWindow.frame != screen.frame || localVisibleFrameMaxY != screen.localVisibleFrame.maxY else {
       return
     }
 
+    // Measurements use overlay window coordinates (Cocoa, bottom-left origin), whereas screen content stays anchored to
+    // the top of the visible frame (below the menu bar) when the screen or menu bar height changes.
+    let verticalOffset = screen.localVisibleFrame.maxY - localVisibleFrameMaxY
+
+    self.localVisibleFrameMaxY = screen.localVisibleFrame.maxY
+
     overlayWindow.setFrame(screen.frame, display: true)
 
-    if case .span = measurementMode {
-      captureScreenAndMeasureSpan()
+    if verticalOffset != 0 {
+      offsetMeasurements(dy: verticalOffset)
     }
+
+    recaptureScreenIfMeasuringSpan()
   }
 
   private func handleSpaceChanged() {
@@ -1140,13 +1230,22 @@ private final class MeasurementSession {
 
     self.currentSpaceID = spaceID
 
-    if case .span = measurementMode {
-      captureScreenAndMeasureSpan()
-    }
+    recaptureScreenIfMeasuringSpan()
   }
 
   private func handleMouseMoved(to location: CGPoint) {
-    self.lastMouseLocation = location
+    // Active drags continue delivering events while the app is hidden in pass-through mode.
+    guard !isPassthroughModeEnabled else {
+      return
+    }
+
+    let bounds = measurementView.bounds
+
+    // Drag events can report locations outside the overlay window; clamp to let measurements reach the screen edges.
+    self.lastMouseLocation = CGPoint(
+      x: location.x.clamped(to: bounds.minX...bounds.maxX),
+      y: location.y.clamped(to: bounds.minY...bounds.maxY)
+    )
 
     switch measurementMode {
     case .region: measureRegion()
@@ -1154,33 +1253,93 @@ private final class MeasurementSession {
     }
   }
 
-  private func handleMouseDown(at location: CGPoint) {
-    if let activeMeasurement {
-      switch appMode {
-      case .single:
-        let result = activeMeasurement.formattedString
+  private func handleOtherApplicationMouseEvent(_ event: NSEvent) {
+    guard let currentMouseLocationInOverlayWindow else {
+      return
+    }
 
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(result, forType: .string)
+    switch event.type {
+    case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+      handleMouseMoved(to: currentMouseLocationInOverlayWindow)
 
-        print(result)
-
-        NSApplication.shared.terminate(nil)
-
-      case .continuous:
-        guard !committedMeasurements.contains(activeMeasurement) else {
-          return
-        }
-
-        self.committedMeasurements.append(activeMeasurement)
-        self.undoneMeasurements.removeAll()
-
-        if case .region = measurementMode {
-          self.activeMeasurement = nil
-        }
+    default:
+      // Ending the other app's drag resets the cursor without `MeasurementView` receiving a cursor update.
+      if !isPassthroughModeEnabled, NSApplication.shared.isActive {
+        NSCursor.screenshotSelection?.set()
       }
+    }
+  }
+
+  private func handleMouseDown(at location: CGPoint) {
+    self.shouldCommitRegionMeasurementOnMouseUp = false
+
+    // A mouse-down event can arrive without a preceding mouse-moved event at the same location.
+    handleMouseMoved(to: location)
+
+    // Restart a single-point region measurement rather than letting `commitActiveMeasurement()` ignore it, so this
+    // press can start a new region measurement by dragging.
+    if case .region(let measurement)? = activeMeasurement, measurement.isSinglePoint {
+      self.activeMeasurement = nil
+    }
+
+    if activeMeasurement != nil {
+      commitActiveMeasurement()
     } else if case .region = measurementMode {
       self.activeMeasurement = .region(RegionMeasurement(startLocation: location, endLocation: location))
+      self.shouldCommitRegionMeasurementOnMouseUp = true
+    }
+  }
+
+  private func handleMouseUp(at location: CGPoint) {
+    let shouldCommitRegionMeasurement = shouldCommitRegionMeasurementOnMouseUp
+
+    self.shouldCommitRegionMeasurementOnMouseUp = false
+
+    // Update the measurement to the release location even when not committing (e.g., a region measurement resumed from
+    // span mode).
+    handleMouseMoved(to: location)
+
+    // Commit on release only for the press that started the drag, and not while hidden in pass-through mode (leaving
+    // the region active for click-move-click measurements). A click without dragging leaves a single-point region,
+    // which `commitActiveMeasurement()` ignores so it likewise stays active for click-move-click measurement.
+    guard shouldCommitRegionMeasurement, !isPassthroughModeEnabled, case .region = activeMeasurement else {
+      return
+    }
+
+    commitActiveMeasurement()
+  }
+
+  private func commitActiveMeasurement() {
+    guard let activeMeasurement else {
+      return
+    }
+
+    if case .region(let measurement) = activeMeasurement, measurement.isSinglePoint {
+      return
+    }
+
+    switch appMode {
+    case .single:
+      let result = activeMeasurement.formattedString
+
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString(result, forType: .string)
+
+      print(result)
+
+      NSApplication.shared.terminate(nil)
+
+    case .continuous:
+      guard !committedMeasurements.contains(activeMeasurement) else {
+        return
+      }
+
+      self.committedMeasurements.append(activeMeasurement)
+      self.undoneMeasurements.removeAll()
+
+      if case .region = measurementMode {
+        self.activeMeasurement = nil
+      }
     }
   }
 
@@ -1188,24 +1347,33 @@ private final class MeasurementSession {
     let isOptionKeyPressed = modifierFlags.contains(.option)
     let isShiftKeyPressed = modifierFlags.contains(.shift)
 
-    let nextMeasurementMode: MeasurementMode
+    let spanAxis: Axis?
 
     if isOptionKeyPressed, isShiftKeyPressed {
-      nextMeasurementMode = .span(.vertical)
+      spanAxis = .vertical
+
     } else if isOptionKeyPressed {
-      nextMeasurementMode = .span(.horizontal)
+      spanAxis = .horizontal
+
     } else {
-      nextMeasurementMode = .region
+      spanAxis = nil
     }
 
-    transition(to: nextMeasurementMode)
+    transition(toSpanAxis: spanAxis)
   }
 
   private func handleCancel() {
-    if case .region = measurementMode, activeMeasurement != nil {
-      self.activeMeasurement = nil
-    } else {
-      NSApplication.shared.terminate(nil)
+    switch measurementMode {
+    case .region:
+      if activeMeasurement != nil {
+        self.activeMeasurement = nil
+      } else {
+        NSApplication.shared.terminate(nil)
+      }
+
+    case .span:
+      // A suspended region measurement is hidden in span mode, so cancelling it would have no visible effect.
+      break
     }
   }
 
@@ -1241,66 +1409,64 @@ private final class MeasurementSession {
     self.activeMeasurement = .region(measurement.extended(to: mouseLocation))
   }
 
-  private func captureScreenAndMeasureSpan() {
-    self.screenCapture = nil
+  private func captureScreenAndMeasureSpan(in spanMeasurementSession: SpanMeasurementSession) {
     self.activeMeasurement = nil
 
-    screenCaptureTask?.cancel()
-    self.screenCaptureTask = Task { [weak self, displayID] in
-      do {
-        let screenCapture = try await ScreenCaptureService.capture(displayID: displayID)
+    guard let scaleFactor = NSScreen.screen(for: displayID)?.backingScaleFactor else {
+      Log.error("Failed to capture screen: Screen for display ID \(displayID) not found.")
+      NSApplication.shared.terminate(nil)
 
-        guard let self, !Task.isCancelled else {
-          return
-        }
+      return
+    }
 
-        self.screenCaptureTask = nil
-        self.screenCapture = screenCapture
+    spanMeasurementSession.startScreenCapture(displayID: displayID, scaleFactor: scaleFactor) { [weak self] result in
+      switch result {
+      case .success:
+        self?.measureSpan()
 
-        measureSpan()
-      } catch {
-        guard !Task.isCancelled else {
-          return
-        }
-
+      case .failure(let error):
         Log.error("Failed to capture screen: \(error.localizedDescription)")
         NSApplication.shared.terminate(nil)
       }
     }
   }
 
+  private func recaptureScreenIfMeasuringSpan() {
+    if case .span(let spanMeasurementSession, _) = measurementMode {
+      captureScreenAndMeasureSpan(in: spanMeasurementSession)
+    }
+  }
+
   private func measureSpan() {
-    guard case .span(let axis) = measurementMode, let screenCapture, let mouseLocation else {
+    guard
+      case .span(let spanMeasurementSession, _) = measurementMode,
+      case .captured(let screenCapture)? = spanMeasurementSession.screenCaptureState,
+      let mouseLocation
+    else {
       return
     }
 
-    let (startLocation, _, length) = EdgeDetector.detect(
-      edgesIn: screenCapture,
-      from: mouseLocation,
-      alongAxis: axis,
-      rgbDifferenceThreshold: spanMeasurementRGBDifferenceThreshold
+    self.activeMeasurement = .span(
+      EdgeDetector.spanMeasurement(
+        in: screenCapture,
+        from: mouseLocation,
+        alongAxis: spanMeasurementSession.axis,
+        rgbDifferenceThreshold: spanMeasurementRGBDifferenceThreshold
+      )
     )
-    let measurement = SpanMeasurement(
-      referenceLocation: mouseLocation,
-      axis: axis,
-      startLocation: startLocation,
-      length: length
-    )
-
-    self.activeMeasurement = .span(measurement)
   }
 
-  private func reactivateAppIfNeeded(withDelay delay: Bool = false) {
-    guard !isPassthroughModeEnabled, NSMouseInRect(NSEvent.mouseLocation, overlayWindow.frame, false) else {
+  private func reactivateAppIfNeeded(withDelay shouldDelay: Bool = false) {
+    guard !isPassthroughModeEnabled, currentMouseLocationInOverlayWindow != nil else {
       return
     }
 
     Task { [weak self] in
-      if delay {
+      if shouldDelay {
         try? await Task.sleep(for: .milliseconds(300))
       }
 
-      guard let self else {
+      guard let self, !isPassthroughModeEnabled, currentMouseLocationInOverlayWindow != nil else {
         return
       }
 
@@ -1309,41 +1475,64 @@ private final class MeasurementSession {
     }
   }
 
-  private func transition(to measurementMode: MeasurementMode) {
-    guard self.measurementMode != measurementMode else {
-      return
-    }
+  private func transition(toSpanAxis spanAxis: Axis?) {
+    switch (measurementMode, spanAxis) {
+    case (.region, nil):
+      break
 
-    let previousMode = self.measurementMode
+    case (.region, let spanAxis?):
+      let suspendedRegionStartLocation: CGPoint?
 
-    self.measurementMode = measurementMode
+      if case .region(let measurement) = activeMeasurement {
+        suspendedRegionStartLocation = measurement.startLocation
+      } else {
+        suspendedRegionStartLocation = nil
+      }
 
-    switch measurementMode {
-    case .region:
-      screenCaptureTask?.cancel()
+      let spanMeasurementSession = SpanMeasurementSession(axis: spanAxis)
 
-      self.screenCaptureTask = nil
-      self.screenCapture = nil
+      self.measurementMode = .span(
+        spanMeasurementSession,
+        suspendedRegionStartLocation: suspendedRegionStartLocation
+      )
 
-      if let lastRegionMeasurement, let mouseLocation {
-        self.activeMeasurement = .region(lastRegionMeasurement.extended(to: mouseLocation))
+      captureScreenAndMeasureSpan(in: spanMeasurementSession)
+
+    case (.span(let spanMeasurementSession, _), let spanAxis?):
+      guard spanMeasurementSession.axis != spanAxis else {
+        return
+      }
+
+      spanMeasurementSession.axis = spanAxis
+
+      measureSpan()
+
+    case (.span(_, let suspendedRegionStartLocation), nil):
+      self.measurementMode = .region
+
+      if let suspendedRegionStartLocation, let mouseLocation {
+        self.activeMeasurement = .region(
+          RegionMeasurement(startLocation: suspendedRegionStartLocation, endLocation: mouseLocation)
+        )
       } else {
         self.activeMeasurement = nil
       }
-
-      self.lastRegionMeasurement = nil
-
-    case .span:
-      if case .region(let measurement) = activeMeasurement {
-        self.lastRegionMeasurement = measurement
-      }
-
-      if previousMode.isSpan {
-        measureSpan()
-      } else {
-        captureScreenAndMeasureSpan()
-      }
     }
+  }
+
+  private func offsetMeasurements(dy: CGFloat) {
+    self.lastMouseLocation = nil
+
+    if case .span(let spanMeasurementSession, let suspendedRegionStartLocation?) = measurementMode {
+      self.measurementMode = .span(
+        spanMeasurementSession,
+        suspendedRegionStartLocation: suspendedRegionStartLocation.offsetBy(dy: dy)
+      )
+    }
+
+    self.activeMeasurement = activeMeasurement?.offsetBy(dy: dy)
+    self.committedMeasurements = committedMeasurements.map { $0.offsetBy(dy: dy) }
+    self.undoneMeasurements = undoneMeasurements.map { $0.offsetBy(dy: dy) }
   }
 
   private func updateMeasurementView() {
@@ -1356,8 +1545,12 @@ extension MeasurementSession: MeasurementViewDelegate {
     handleMouseMoved(to: locationInWindow)
   }
 
-  func measurementView(_ view: MeasurementView, didClickAt locationInWindow: CGPoint) {
+  func measurementView(_ view: MeasurementView, didPressMouseAt locationInWindow: CGPoint) {
     handleMouseDown(at: locationInWindow)
+  }
+
+  func measurementView(_ view: MeasurementView, didReleaseMouseAt locationInWindow: CGPoint) {
+    handleMouseUp(at: locationInWindow)
   }
 
   func measurementView(_ view: MeasurementView, didChangeModifierFlags flags: NSEvent.ModifierFlags) {
@@ -1398,11 +1591,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         appMode: appMode,
         screen: screen,
         style: MeasurementStyle(
-          screenOverlayColor: Configuration.screenOverlayColor,
+          singleModeScreenOverlayColor: Configuration.singleModeScreenOverlayColor,
           measurementLineColor: Configuration.measurementLineColor,
           measurementAreaColor: Configuration.measurementAreaColor,
           spanMeasurementLineEndCapLength: Configuration.spanMeasurementLineEndCapLength,
-          labelForegroundColor: Configuration.labelForegroundColor,
           labelBackgroundColor: Configuration.labelBackgroundColor,
           labelMargin: Configuration.labelMargin,
           labelCornerRadius: Configuration.labelCornerRadius,
@@ -1493,44 +1685,43 @@ private enum IPCCommand {
   }
 }
 
+private struct CommandLineOptions: ParsableCommandLineOptions {
+  static let usageDescription = """
+    Usage:
+      \(ProcessInfo.processInfo.processName) [options]
+
+    Options:
+      -s, --single      Measure once, copy to clipboard, and exit (default)
+      -c, --continuous  Measure continuously, keeping results on screen until cleared
+      -h, --help        Show this help message
+    """
+
+  private(set) var appMode: AppMode = .single
+
+  init(arguments: some Sequence<String>) throws(CommandLineOptionsError) {
+    var arguments = arguments.makeIterator()
+
+    guard let argument = arguments.next() else {
+      return
+    }
+
+    guard arguments.next() == nil else {
+      throw .invalidUsage("Too many arguments.")
+    }
+
+    switch argument {
+    case "-s", "--single": self.appMode = .single
+    case "-c", "--continuous": self.appMode = .continuous
+    case "-h", "--help": throw .helpRequested
+    default: throw .invalidUsage("Unknown argument: \(argument)")
+    }
+  }
+}
+
 @main
 enum MeasurePixels {
   static func main() {
-    let arguments = CommandLine.arguments.dropFirst()
-    let usageDescription = """
-      Usage:
-        \(ProcessInfo.processInfo.processName) [options]
-
-      Options:
-        -s, --single      Measure once, copy to clipboard, and exit (default)
-        -c, --continuous  Measure continuously, keeping results on screen until cleared
-        -h, --help        Show this help message
-      """
-
-    guard arguments.count <= 1 else {
-      Log.error("Too many arguments.\n\n\(usageDescription)")
-      exit(EX_USAGE)
-    }
-
-    var appMode: AppMode = .single
-
-    if let argument = arguments.first {
-      switch argument {
-      case "-s", "--single":
-        appMode = .single
-
-      case "-c", "--continuous":
-        appMode = .continuous
-
-      case "-h", "--help":
-        print(usageDescription)
-        exit(EXIT_SUCCESS)
-
-      default:
-        Log.error("Unknown argument: \(argument)\n\n\(usageDescription)")
-        exit(EX_USAGE)
-      }
-    }
+    let options = CommandLineOptions.parseOrExit()
 
     let singleInstanceLock: SingleInstanceLock
 
@@ -1542,7 +1733,7 @@ enum MeasurePixels {
       )
 
     } catch SingleInstanceLock.Error.instanceAlreadyRunning {
-      IPCCommand.activate(appMode: appMode).send()
+      IPCCommand.activate(appMode: options.appMode).send()
       exit(EXIT_SUCCESS)
 
     } catch {
@@ -1550,7 +1741,7 @@ enum MeasurePixels {
       exit(EXIT_FAILURE)
     }
 
-    let delegate = AppDelegate(appMode: appMode)
+    let delegate = AppDelegate(appMode: options.appMode)
     let application = NSApplication.shared
     application.delegate = delegate
     application.setActivationPolicy(.accessory)

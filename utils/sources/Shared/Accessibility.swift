@@ -201,3 +201,23 @@ extension AXError: @retroactive _BridgedNSError, @retroactive Error, @retroactiv
     }
   }
 }
+
+extension NSAccessibility.Attribute {
+  static let menuItemCommandCharacter = NSAccessibility.Attribute(rawValue: kAXMenuItemCmdCharAttribute)
+  static let menuItemCommandModifiers = NSAccessibility.Attribute(rawValue: kAXMenuItemCmdModifiersAttribute)
+  static let menuItemMarkCharacter = NSAccessibility.Attribute(rawValue: kAXMenuItemMarkCharAttribute)
+}
+
+extension NSEvent.ModifierFlags {
+  init(axMenuItemModifiers: AXMenuItemModifiers) {
+    self.init(
+      [
+        axMenuItemModifiers.contains(.shift) ? .shift : nil,
+        axMenuItemModifiers.contains(.option) ? .option : nil,
+        axMenuItemModifiers.contains(.control) ? .control : nil,
+        axMenuItemModifiers.contains(.noCommand) ? nil : .command
+      ]
+      .compactMap { $0 }
+    )
+  }
+}

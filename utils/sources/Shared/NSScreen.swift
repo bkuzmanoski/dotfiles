@@ -1,7 +1,42 @@
 import AppKit
 
+typealias DisplayIdentifier = String
+
 extension NSScreen {
   static var screenContainingMouse: NSScreen? { screen(containing: NSEvent.mouseLocation) }
+
+  var displayIdentifier: DisplayIdentifier? {
+    guard
+      let cgDirectDisplayID,
+      let uuid = CGDisplayCreateUUIDFromDisplayID(cgDirectDisplayID)?.takeRetainedValue()
+    else {
+      return nil
+    }
+
+    return CFUUIDCreateString(nil, uuid) as DisplayIdentifier
+  }
+
+  // Cocoa coordinates (bottom-left origin) relative to `frame.origin`.
+  var localVisibleFrame: CGRect { visibleFrame.offsetBy(dx: -frame.minX, dy: -frame.minY) }
+
+  // Cocoa coordinates (bottom-left origin)  relative to `frame.origin` (independent of whether auxiliary areas use
+  // global or local coordinates).
+  var localNotchFrame: CGRect? {
+    guard
+      let leftArea = auxiliaryTopLeftArea,
+      let rightArea = auxiliaryTopRightArea,
+      leftArea.maxX < rightArea.minX
+    else {
+      return nil
+    }
+
+    return CGRect(
+      x: leftArea.width,
+      y: frame.height - leftArea.height,
+      width: rightArea.minX - leftArea.maxX,
+      height: leftArea.height
+    )
+  }
 
   static func screen(containing point: CGPoint) -> NSScreen? {
     return screens.first { NSMouseInRect(point, $0.frame, false) }

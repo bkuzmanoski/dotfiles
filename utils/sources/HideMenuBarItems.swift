@@ -1,5 +1,5 @@
-// Shared: Accessibility Agent Comparable FileWatcher Log Permission PrivateFramework ProcessLineStream RunningProcess
-// Shared: SkyLightFramework Spaces
+// Shared: Accessibility Agent Comparable FileWatcher Log NSScreen Permission PrivateFramework ProcessLineStream
+// Shared: RunningProcess SkyLightFramework
 
 import AppKit
 import System
@@ -7,21 +7,6 @@ import System
 private enum Configuration {
   static let subsystem = "industries.britown.HideMenuBarItems"
   static let shouldSuppressLiveActivityItems = true
-}
-
-private extension NSScreen {
-  var notchXRange: ClosedRange<Int>? {
-    // `auxiliaryTopLeftArea` starts at the display's left edge, so subtracting `leftArea.minX` yields display-local x
-    // coordinates.
-    if let leftArea = auxiliaryTopLeftArea,
-      let rightArea = auxiliaryTopRightArea,
-      leftArea.maxX < rightArea.minX
-    {
-      Int(leftArea.width.rounded(.down))...Int((rightArea.minX - leftArea.minX).rounded(.up))
-    } else {
-      nil
-    }
-  }
 }
 
 private struct MenuBarClientCoreFramework {
@@ -634,7 +619,10 @@ private enum MenuBarAgentLayoutInspector {
         let screens = NSScreen.screens
 
         let screenDescriptors = screens.map {
-          ScreenDescriptor(displayIdentifier: $0.displayIdentifier, notchXRange: $0.notchXRange)
+          ScreenDescriptor(
+            displayIdentifier: $0.displayIdentifier,
+            notchXRange: $0.localNotchFrame.map { Int($0.minX.rounded(.down))...Int($0.maxX.rounded(.up)) }
+          )
         }
 
         let widthCounts = ownStatusItemWidthCounts()
@@ -952,7 +940,7 @@ private enum MenuBarOwnerLayoutInspector {
       return nil
     }
 
-    // Anchor on the Apple menu's x-offset rather than y-coordinates, since macOS can report stacked displays' menu bar
+    // Anchor on the Apple menu's x-offset rather than y-coordinates as macOS can report stacked displays' menu bar
     // y-values relative to the topmost display.
     let appleMenuOffset = appleMenuFrame.minX - screenFrame.minX
 

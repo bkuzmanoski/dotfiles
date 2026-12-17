@@ -1,4 +1,4 @@
-// Shared: CGError PrivateFramework Spaces
+// Shared: CGError DisplaySpaces NSScreen PrivateFramework
 
 import AppKit
 
@@ -412,8 +412,8 @@ struct SkyLightFramework: Sendable {
     return slsGetWindowBounds(mainConnectionID, windowID, &bounds) == .success ? bounds : nil
   }
 
-  // Moves a window owned by the main connection to `point` (global display coordinates, top-left origin) directly in
-  // the window server, bypassing AppKit frame/transaction overhead.
+  // Moves a window owned by the main connection to `point` (global Quartz coordinates, top-left origin) directly in the
+  // window server, bypassing AppKit frame/transaction overhead.
   @MainActor
   @discardableResult
   func moveWindow(_ windowID: CGWindowID, to point: CGPoint) -> CGError {
@@ -502,7 +502,7 @@ struct SkyLightFramework: Sendable {
     )?.takeRetainedValue() as? [SpaceID]
   }
 
-  // Captures the on-screen windows in `rect` (global display coordinates, top-left origin) except `excludedWindowIDs`,
+  // Captures the on-screen windows in `rect` (global Quartz coordinates, top-left origin) except `excludedWindowIDs`,
   // the way NSColorSampler does, preserving extended-range (HDR) values. ColorSampler also passes
   // `kSLSCaptureDisablePrompting`, which only works with its private TCC entitlement; without it the regular Screen &
   // System Audio Recording permission applies. Blocks until the window server responds, so call it off the main thread.

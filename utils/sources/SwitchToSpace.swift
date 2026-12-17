@@ -1,4 +1,4 @@
-// Shared: Agent CGEvent Comparable Log NSScreen Permission SkyLightFramework Spaces WindowManagerOverlay
+// Shared: Agent CGEvent Comparable Data DisplaySpaces Log NSScreen Permission SkyLightFramework WindowManagerOverlay
 
 import AppKit
 
@@ -86,8 +86,8 @@ private struct DockSwipeEvent {
       return nil
     }
 
-    withUnsafeBytes(of: UInt16(bytes.count).bigEndian) { eventData.append(contentsOf: $0) }
-    withUnsafeBytes(of: Self.cgEventDataKey.bigEndian) { eventData.append(contentsOf: $0) }
+    eventData.appendBigEndian(UInt16(bytes.count))
+    eventData.appendBigEndian(Self.cgEventDataKey)
     eventData.append(contentsOf: bytes)
 
     return CGEvent(withDataAllocator: nil, data: eventData as CFData)

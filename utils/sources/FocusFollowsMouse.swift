@@ -1,4 +1,4 @@
-// Shared: Accessibility Agent CGError Duration EventTap Log NSRunningApplication Permission SkyLightFramework
+// Shared: Accessibility Agent CGError CGPoint Duration EventTap Log NSRunningApplication Permission SkyLightFramework
 // Shared: WindowInfo WindowManagerOverlay
 
 import AppKit
@@ -642,10 +642,7 @@ private final class FocusManager {
         self.hasPendingDisplayCrossing = true
       }
 
-      let deltaX = event.location.x - lastMouseLocation.x
-      let deltaY = event.location.y - lastMouseLocation.y
-
-      guard (deltaX * deltaX) + (deltaY * deltaY) > jitterThresholdSquared else {
+      guard event.location.squaredDistance(to: lastMouseLocation) > jitterThresholdSquared else {
         break
       }
 

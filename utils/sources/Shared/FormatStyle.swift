@@ -28,8 +28,26 @@ struct FixedPointFormatStyle: FormatStyle {
   }
 }
 
-extension FormatStyle where Self == FixedPointFormatStyle {
-  static func fixedPoint(fractionLength: Int) -> FixedPointFormatStyle {
-    return FixedPointFormatStyle(fractionLength: fractionLength)
+struct HexIntegerFormatStyle<Value: UnsignedInteger>: FormatStyle {
+  typealias FormatInput = Value
+  typealias FormatOutput = String
+
+  var padToLength: Int
+  var usesUppercase: Bool
+
+  func format(_ value: Value) -> String {
+    let string = String(value, radix: 16, uppercase: usesUppercase)
+    return String(repeating: "0", count: max(0, padToLength - string.count)) + string
+  }
+}
+
+extension FormatStyle {
+  static func fixedPoint(fractionLength: Int) -> Self where Self == FixedPointFormatStyle {
+    return Self(fractionLength: fractionLength)
+  }
+
+  static func hex<Value>(padTo length: Int = 0, uppercase usesUppercase: Bool = false) -> Self
+  where Self == HexIntegerFormatStyle<Value> {
+    return Self(padToLength: length, usesUppercase: usesUppercase)
   }
 }

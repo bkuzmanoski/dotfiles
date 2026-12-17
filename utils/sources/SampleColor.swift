@@ -1,5 +1,5 @@
-// Shared: CommandLineOptions Comparable Duration FixedPointFormatStyle Log NSScreen Permission SkyLightFramework
-// Shared: WindowInfo
+// Shared: CGPoint CommandLineOptions Comparable Duration FormatStyle Log NSAttributedString NSScreen Permission
+// Shared: SkyLightFramework WindowInfo
 
 import AppKit
 
@@ -43,26 +43,6 @@ private extension NSFont {
   }
 }
 
-private struct HexIntegerFormatStyle<Value: UnsignedInteger>: FormatStyle {
-  typealias FormatInput = Value
-  typealias FormatOutput = String
-
-  var padToLength: Int
-  var uppercase: Bool
-
-  func format(_ value: Value) -> String {
-    let string = String(value, radix: 16, uppercase: uppercase)
-    return String(repeating: "0", count: max(0, padToLength - string.count)) + string
-  }
-}
-
-private extension FormatStyle {
-  static func hex<Value>(padTo length: Int = 2, uppercase: Bool = false) -> Self
-  where Self == HexIntegerFormatStyle<Value> {
-    return HexIntegerFormatStyle(padToLength: length, uppercase: uppercase)
-  }
-}
-
 private struct RGBFormatStyle: FormatStyle {
   typealias FormatInput = NSColor
   typealias FormatOutput = String
@@ -103,9 +83,9 @@ private struct RGBFormatStyle: FormatStyle {
     case .hex:
       let (red, green, blue) = Self.bytes(of: color)
       return assemble(
-        red: red.formatted(.hex()),
-        green: green.formatted(.hex()),
-        blue: blue.formatted(.hex()),
+        red: red.formatted(.hex(padTo: 2)),
+        green: green.formatted(.hex(padTo: 2)),
+        blue: blue.formatted(.hex(padTo: 2)),
         isWideGamut: isWideGamut
       )
 
@@ -195,7 +175,7 @@ private enum PixelCapture {
 
   struct Location: Equatable {
     let displayID: CGDirectDisplayID
-    // Display-local pixel coordinates, top-left origin.
+    // Display-local Quartz coordinates (top-left origin).
     let x: Int
     let y: Int
     let pixelsPerPoint: Int
@@ -324,7 +304,10 @@ private final class LabelView: NSView {
   }
 
   static func maximumLabelSize(for format: RGBFormatStyle) -> CGSize {
-    return labelSize(for: format.widestOutput { labelFont.widestString(in: $0) ?? $0[0] })
+    let widestText = format.widestOutput { labelFont.widestString(in: $0) ?? $0[0] }
+    return NSAttributedString(string: widestText, attributes: textAttributes).size(
+      withPadding: Configuration.labelPadding
+    )
   }
 
   func setText(_ text: String) {
@@ -336,7 +319,7 @@ private final class LabelView: NSView {
 
     self.text = text
     self.attributedString = attributedString
-    self.labelSize = text.isEmpty ? .zero : Self.labelSize(for: attributedString)
+    self.labelSize = text.isEmpty ? .zero : attributedString.size(withPadding: Configuration.labelPadding)
     self.needsDisplay = true
   }
 
@@ -363,18 +346,6 @@ private final class LabelView: NSView {
         x: pillRect.minX + Configuration.labelPadding.horizontal,
         y: pillRect.minY + Configuration.labelPadding.vertical
       )
-    )
-  }
-
-  private static func labelSize(for text: String) -> CGSize {
-    return labelSize(for: NSAttributedString(string: text, attributes: textAttributes))
-  }
-
-  private static func labelSize(for attributedString: NSAttributedString) -> CGSize {
-    let textSize = attributedString.size()
-    return CGSize(
-      width: ceil(textSize.width) + Configuration.labelPadding.horizontal * 2,
-      height: ceil(textSize.height) + Configuration.labelPadding.vertical * 2
     )
   }
 }
@@ -730,9 +701,7 @@ private final class LiveColorPreview {
     )
     let pillInsetX = LabelView.pillInsetX(forLabelWidth: labelSize.width, inWidth: targetSize.width)
     let targetOrigin = CGPoint(x: round(pillOriginX) - pillInsetX, y: round(originY))
-    let quartzOrigin = NSScreen.quartzPoint(
-      fromCocoa: CGPoint(x: targetOrigin.x, y: targetOrigin.y + targetSize.height)
-    )
+    let quartzOrigin = NSScreen.quartzPoint(fromCocoa: targetOrigin.offsetBy(dy: targetSize.height))
 
     let displayID = screen.cgDirectDisplayID
     let displayChanged = displayID != nil && displayID != session?.lastDisplayID
@@ -866,10 +835,7 @@ private final class LiveColorPreview {
           return nil
         }
 
-        let deltaX = center.x - mouseLocation.x
-        let deltaY = center.y - mouseLocation.y
-
-        return (windowInfo.id, deltaX * deltaX + deltaY * deltaY)
+        return (windowInfo.id, center.squaredDistance(to: mouseLocation))
       }
       .min { $0.distanceSquared < $1.distanceSquared }
 

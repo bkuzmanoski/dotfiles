@@ -11,26 +11,6 @@ private enum Configuration {
   static let minimumMenuWidth: CGFloat = 160.0
 }
 
-private extension NSAccessibility.Attribute {
-  static let menuItemCommandCharacter = NSAccessibility.Attribute(rawValue: kAXMenuItemCmdCharAttribute)
-  static let menuItemCommandModifiers = NSAccessibility.Attribute(rawValue: kAXMenuItemCmdModifiersAttribute)
-  static let menuItemMarkCharacter = NSAccessibility.Attribute(rawValue: kAXMenuItemMarkCharAttribute)
-}
-
-private extension NSEvent.ModifierFlags {
-  init(axMenuItemModifiers: AXMenuItemModifiers) {
-    self.init(
-      [
-        axMenuItemModifiers.contains(.shift) ? .shift : nil,
-        axMenuItemModifiers.contains(.option) ? .option : nil,
-        axMenuItemModifiers.contains(.control) ? .control : nil,
-        axMenuItemModifiers.contains(.noCommand) ? nil : .command
-      ]
-      .compactMap { $0 }
-    )
-  }
-}
-
 @MainActor
 private final class AppMenu {
   enum Error: Swift.Error, LocalizedError {
