@@ -273,8 +273,9 @@ private struct WindowFocusPerformer: Sendable {
   }
 
   // Called off the main thread from `focusWindow(at:shouldFocus:)` (and on the main thread for diagnostics).
-  // `WindowInfo.list` waits on the main connection's pending window changes, which only avoids the ~500 ms main-thread
-  // stall described on `SkyLightFramework.Connection` because this process never updates a window.
+  // `WindowInfo.list` and `SkyLightFramework.parentWindowIDs(for:)` wait on the main connection's pending window
+  // changes, which only avoids the ~500 ms main-thread stall described on `SkyLightFramework.Connection` because this
+  // process never updates a window.
   func suspendingWindowsOnScreen() -> [WindowInfo] {
     return (WindowInfo.list(options: [.optionOnScreenOnly, .excludeDesktopElements]) ?? []).filter {
       isSuspendingWindow($0)
@@ -318,7 +319,7 @@ private struct WindowFocusPerformer: Sendable {
       if let focusedWindowID {
         guard
           focusedWindowID != targetWindowID,
-          !skyLightFramework.associatedWindows(for: focusedWindowID).contains(targetWindowID)
+          !isRelatedWindow(targetWindowID, toFocusedWindow: focusedWindowID)
         else {
           return
         }
@@ -380,6 +381,25 @@ private struct WindowFocusPerformer: Sendable {
     }
 
     return !isFocusableFloatingWindow(windowInfo)
+  }
+
+  // Focusing a related window causes flicker as AppKit immediately restores the original key window. Calls
+  // `parentWindowIDs(for:)` off the main thread; see `suspendingWindowsOnScreen()`.
+  private func isRelatedWindow(_ windowID: CGWindowID, toFocusedWindow focusedWindowID: CGWindowID) -> Bool {
+    if skyLightFramework.associatedWindows(for: focusedWindowID).contains(windowID) {
+      return true
+    }
+
+    // For sheets that dim the document window, AX reports an offscreen `NSWindow` as focused, while hit testing returns
+    // the onscreen window that renders the sheet. `associatedWindows(for:)` misses this pair, so also check whether
+    // either window is the other's parent or both share a parent.
+    let parentWindowIDs = skyLightFramework.parentWindowIDs(for: [focusedWindowID, windowID])
+    let parentWindowID = parentWindowIDs[windowID]
+    let focusedParentWindowID = parentWindowIDs[focusedWindowID]
+
+    return parentWindowID == focusedWindowID
+      || focusedParentWindowID == windowID
+      || (parentWindowID != nil && parentWindowID == focusedParentWindowID)
   }
 
   // Calls `WindowInfo.list` off the main thread; see `suspendingWindowsOnScreen()`.

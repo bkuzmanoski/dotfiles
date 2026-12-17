@@ -141,10 +141,11 @@ struct SkyLightFramework: Sendable {
   //   `SLSCopyManagedDisplayForWindow`, `SLSCopySpacesForWindows`, `SLSGetWindowCount`, `SLSGetWindowListWithTags`,
   //   `_SLPSGetFrontProcess`, `_SLPSSetFrontProcessWithOptions`, `SLPSPostEventRecordTo`, `SLSRegisterNotifyProc`,
   //   `SLSRemoveNotifyProc`.
-  // - Synchronizes the given connection: `SLSWindowQueryWindows` (`windowTags(for:using:)`) and
+  // - Synchronizes the given connection: `SLSWindowQueryWindows` (`windowTags(for:using:)`,
+  //   `parentWindowIDs(for:using:)`) and
   //   `SLSHWCaptureWindowListInRect` (`captureScreen(in:excludingWindows:using:)`), which also synchronizes the main
   //   connection if passed an empty window list.
-  // - Always synchronizes the main connection: `SLSGetOnScreenWindowCount`, `SLSGetOnScreenWindowList`,
+  // - Synchronizes the main connection: `SLSGetOnScreenWindowCount`, `SLSGetOnScreenWindowList`,
   //   `SLSCopyWindowsWithOptionsAndTags`, and `CGWindowListCopyWindowInfo` (a re-export of `SLWindowListCopyWindowInfo`,
   //   used by `WindowInfo.list`).
   // - Main-thread-only window calls: `SLSGetWindowBounds` (`windowBounds(for:)`) and `SLSMoveWindow`
@@ -229,6 +230,7 @@ struct SkyLightFramework: Sendable {
   private typealias SLSWindowIteratorAdvance = @Sendable @convention(c) (_ iterator: CFTypeRef) -> Bool
   private typealias SLSWindowIteratorGetWindowID = @Sendable @convention(c) (_ iterator: CFTypeRef) -> CGWindowID
   private typealias SLSWindowIteratorGetTags = @Sendable @convention(c) (_ iterator: CFTypeRef) -> UInt64
+  private typealias SLSWindowIteratorGetParentID = @Sendable @convention(c) (_ iterator: CFTypeRef) -> CGWindowID
   private typealias SLSCopyManagedDisplaySpaces =
     @Sendable @convention(c) (
       _ connectionID: ConnectionID,
@@ -318,6 +320,7 @@ struct SkyLightFramework: Sendable {
   private let slsWindowIteratorAdvance: SLSWindowIteratorAdvance
   private let slsWindowIteratorGetWindowID: SLSWindowIteratorGetWindowID
   private let slsWindowIteratorGetTags: SLSWindowIteratorGetTags
+  private let slsWindowIteratorGetParentID: SLSWindowIteratorGetParentID
   private let slsCopyManagedDisplaySpaces: SLSCopyManagedDisplaySpaces
   private let slsCopyManagedDisplayForWindow: SLSCopyManagedDisplayForWindow
   private let slsCopySpacesForWindows: SLSCopySpacesForWindows
@@ -353,6 +356,7 @@ struct SkyLightFramework: Sendable {
     self.slsWindowIteratorAdvance = try framework.symbol(named: "SLSWindowIteratorAdvance")
     self.slsWindowIteratorGetWindowID = try framework.symbol(named: "SLSWindowIteratorGetWindowID")
     self.slsWindowIteratorGetTags = try framework.symbol(named: "SLSWindowIteratorGetTags")
+    self.slsWindowIteratorGetParentID = try framework.symbol(named: "SLSWindowIteratorGetParentID")
     self.slsCopyManagedDisplaySpaces = try framework.symbol(named: "SLSCopyManagedDisplaySpaces")
     self.slsCopyManagedDisplayForWindow = try framework.symbol(named: "SLSCopyManagedDisplayForWindow")
     self.slsCopySpacesForWindows = try framework.symbol(named: "SLSCopySpacesForWindows")
@@ -432,15 +436,7 @@ struct SkyLightFramework: Sendable {
   }
 
   func windowTags(for windowIDs: [CGWindowID], using connection: Connection? = nil) -> [CGWindowID: SLSWindowTags] {
-    guard
-      !windowIDs.isEmpty,
-      let query = slsWindowQueryWindows(
-        connection?.id ?? mainConnectionID,
-        windowIDs as CFArray,
-        CInt(windowIDs.count)
-      )?.takeRetainedValue(),
-      let iterator = slsWindowQueryResultCopyWindows(query)?.takeRetainedValue()
-    else {
+    guard let iterator = windowQueryIterator(for: windowIDs, using: connection) else {
       return [:]
     }
 
@@ -452,6 +448,26 @@ struct SkyLightFramework: Sendable {
     }
 
     return tagsByWindowID
+  }
+
+  // Omits windows without a parent. Sheets and `addChildWindow(_:ordered:)` children are parented to the window they're
+  // attached to.
+  func parentWindowIDs(for windowIDs: [CGWindowID], using connection: Connection? = nil) -> [CGWindowID: CGWindowID] {
+    guard let iterator = windowQueryIterator(for: windowIDs, using: connection) else {
+      return [:]
+    }
+
+    var parentWindowIDsByWindowID: [CGWindowID: CGWindowID] = [:]
+
+    while slsWindowIteratorAdvance(iterator) {
+      let parentWindowID = slsWindowIteratorGetParentID(iterator)
+
+      if parentWindowID != 0 {
+        parentWindowIDsByWindowID[slsWindowIteratorGetWindowID(iterator)] = parentWindowID
+      }
+    }
+
+    return parentWindowIDsByWindowID
   }
 
   func displaySpaces(forDisplay displayIdentifier: DisplayIdentifier? = nil) -> [DisplaySpaces] {
@@ -601,5 +617,20 @@ struct SkyLightFramework: Sendable {
     return eventRecord.bytes.withUnsafeMutableBufferPointer { buffer in
       slpsPostEventRecordTo(&processSerialNumber, buffer.baseAddress!)
     }
+  }
+
+  private func windowQueryIterator(for windowIDs: [CGWindowID], using connection: Connection?) -> CFTypeRef? {
+    guard
+      !windowIDs.isEmpty,
+      let query = slsWindowQueryWindows(
+        connection?.id ?? mainConnectionID,
+        windowIDs as CFArray,
+        CInt(windowIDs.count)
+      )?.takeRetainedValue()
+    else {
+      return nil
+    }
+
+    return slsWindowQueryResultCopyWindows(query)?.takeRetainedValue()
   }
 }
