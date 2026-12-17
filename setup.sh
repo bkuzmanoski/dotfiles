@@ -116,17 +116,22 @@ function defaults_replace() {
   local keypath="$2"
   shift 2
 
-  local -a defaults_command=(${use_sudo:+"sudo"} "defaults" ${use_currentHost:+"-currentHost"})
+  local -a sudo_command=(${use_sudo:+"sudo"})
+  local -a defaults_command=("${sudo_command[@]}" "defaults" ${use_currentHost:+"-currentHost"})
 
   log --info "Executing: ${defaults_command[*]} replace ${domain} ${keypath} $*"
 
-  local plist
-  plist="$("${defaults_command[@]}" export "${domain}" -)" || return
+  local temp_file
+  temp_file="$(mktemp)" || return
 
-  local updated_plist
-  updated_plist="$(plutil -replace "${keypath}" "$@" -o - - <<<"${plist}")" || return
-
-  "${defaults_command[@]}" import "${domain}" - <<<"${updated_plist}"
+  (
+    trap '"${sudo_command[@]}" rm -f -- "${temp_file}"' EXIT
+    # Export to a file rather than stdout: file exports are binary plists, which (unlike XML) can contain strings with
+    # embedded null characters (e.g. com.apple.finder)
+    "${defaults_command[@]}" export "${domain}" "${temp_file}" \
+      && "${sudo_command[@]}" plutil -replace "${keypath}" "$@" "${temp_file}" \
+      && "${defaults_command[@]}" import "${domain}" "${temp_file}"
+  )
 }
 
 function apply_json_values() {
@@ -443,6 +448,44 @@ function set_wallpaper() {
   fi
 }
 
+function install_runcat_runners() {
+  local source_path="$1"
+  local target_path="${HOME}/Library/Containers/com.kyome.Neo.RunCat/Data/Library/Application Support/RunCatNeo"
+  local manifest="${target_path}/CUSTOM_RUNNERS.json"
+
+  local runners_json
+
+  if ! runners_json="$(jq -c '.' "${source_path}/CUSTOM_RUNNERS.json")"; then
+    log --error "Failed to read RunCat runners: ${source_path}/CUSTOM_RUNNERS.json"
+    return 1
+  fi
+
+  mkdir -p "${target_path}"
+
+  local runner_id
+
+  for runner_id in $(jq -r '.[].id' <<<"${runners_json}"); do
+    log --info "Installing RunCat runner: ${runner_id}"
+    rm -rf "${target_path:?}/${runner_id:?}"
+    cp -R "${source_path}/${runner_id}" "${target_path}/${runner_id}"
+  done
+
+  if [[ -s "${manifest}" ]]; then
+    if jq -c --argjson runners "${runners_json}" \
+      '($runners | map(.id)) as $ids | map(select(.id as $id | $ids | index($id) | not)) + $runners' \
+      "${manifest}" >"${manifest}.tmp" 2>/dev/null; then
+      mv -f "${manifest}.tmp" "${manifest}"
+    else
+      log --error "Failed to update RunCat runners manifest: ${manifest}"
+      rm -f "${manifest}.tmp"
+
+      return 1
+    fi
+  else
+    print -r -- "${runners_json}" >"${manifest}"
+  fi
+}
+
 # ======================================================================================================================
 # Install apps and packages
 # ======================================================================================================================
@@ -598,7 +641,7 @@ defaults_write com.apple.assistant.support "Search Queries Data Sharing Status" 
 
 defaults_write com.apple.bird com.apple.clouddocs.unshared.moveOut.suppress -bool true # Suppress warnings when moving files out of iCloud Drive
 
-defaults_write --currentHost com.apple.controlcenter WiFi -int 8               # Hide Wi-Fi in Menu Bar
+defaults_write --currentHost com.apple.controlcenter WiFi -int 24              # Hide Wi-Fi in Menu Bar
 defaults_write com.apple.controlcenter RemoteLiveActivitiesEnabled -bool false # Turn off "Allow Live Activities from iPhone"
 
 defaults_write com.apple.dock autohide-time-modifier -float 0.15 # Increase Dock show/hide animation speed
@@ -905,8 +948,10 @@ defaults_write com.kamranahmed.tinyhand shortcut.toggle -dict display -string "â
 defaults_write com.kamranahmed.tinyhand showToolbar -bool false
 
 if initialize_app com.kyome.Neo.RunCat "${HOME}/Library/Containers/com.kyome.Neo.RunCat"; then
+  install_runcat_runners "${SCRIPT_DIR}/runcat"
   defaults_write com.kyome.Neo.RunCat HAS_SHOWN_ONBOARDING -bool true
-  defaults_write com.kyome.Neo.RunCat IS_FLIPPED_HORIZONTALLY -bool true
+  defaults_write com.kyome.Neo.RunCat NOTIFIES_NEW_RUNNERS -bool false
+  defaults_write com.kyome.Neo.RunCat RUNNER_ID -string "EC7ED224-A337-428E-8A41-E130FE40DAFD" # Sisyphus (custom runner)
   defaults_write_json_data com.kyome.Neo.RunCat SYSTEM_METRICS_CONFIGURATION '{"monitorsBattery":false,"monitorsMemory":true,"monitorsNetwork":true,"monitorsStorage":false}'
 fi
 
