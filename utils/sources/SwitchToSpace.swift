@@ -133,7 +133,7 @@ private final class SpaceSwitcher {
 
   private struct SwitchRequest {
     let displayIdentifier: DisplayIdentifier
-    let targetSpaceIndex: Int
+    let targetSpaceID: SpaceID
   }
 
   private enum SwitchError: Error, LocalizedError {
@@ -194,7 +194,9 @@ private final class SpaceSwitcher {
     }
 
     let pendingTargetSpaceIndex = pendingSwitchRequest.flatMap {
-      $0.displayIdentifier == displaySpaces.displayIdentifier ? $0.targetSpaceIndex : nil
+      $0.displayIdentifier == displaySpaces.displayIdentifier
+        ? displaySpaces.spaceIDs.firstIndex(of: $0.targetSpaceID)
+        : nil
     }
 
     guard let baseSpaceIndex = pendingTargetSpaceIndex ?? displaySpaces.currentSpaceIndex else {
@@ -204,7 +206,10 @@ private final class SpaceSwitcher {
     let offset = direction == .right ? 1 : -1
     let spaceCount = displaySpaces.spaceIDs.count
 
-    requestSwitch(to: (baseSpaceIndex + offset + spaceCount) % spaceCount, in: displaySpaces)
+    requestSwitch(
+      to: displaySpaces.spaceIDs[(baseSpaceIndex + offset + spaceCount) % spaceCount],
+      on: displaySpaces.displayIdentifier
+    )
   }
 
   func switchToSpace(index spaceIndex: Int) {
@@ -212,7 +217,14 @@ private final class SpaceSwitcher {
       return
     }
 
-    requestSwitch(to: spaceIndex, in: displaySpaces)
+    guard displaySpaces.spaceIDs.indices.contains(spaceIndex) else {
+      Log.info(
+        "Ignoring request to switch to space \(spaceIndex + 1): display has \(displaySpaces.spaceIDs.count) spaces."
+      )
+      return
+    }
+
+    requestSwitch(to: displaySpaces.spaceIDs[spaceIndex], on: displaySpaces.displayIdentifier)
   }
 
   func logDiagnosticReport() {
@@ -235,17 +247,8 @@ private final class SpaceSwitcher {
 
   // Sends all swipes for a request at once, allowing the Dock to combine them into one transition. Waits for that
   // transition to finish before processing the latest request, coalescing rapid input without overlapping transitions.
-  private func requestSwitch(to spaceIndex: Int, in displaySpaces: DisplaySpaces) {
-    guard !displaySpaces.spaceIDs.isEmpty else {
-      return
-    }
-
-    let targetSpaceIndex = spaceIndex.clamped(to: 0...(displaySpaces.spaceIDs.count - 1))
-
-    self.pendingSwitchRequest = SwitchRequest(
-      displayIdentifier: displaySpaces.displayIdentifier,
-      targetSpaceIndex: targetSpaceIndex
-    )
+  private func requestSwitch(to targetSpaceID: SpaceID, on displayIdentifier: DisplayIdentifier) {
+    self.pendingSwitchRequest = SwitchRequest(displayIdentifier: displayIdentifier, targetSpaceID: targetSpaceID)
 
     guard switchTask == nil else {
       return
@@ -264,7 +267,7 @@ private final class SpaceSwitcher {
           }
 
           try await Self.waitForSpaceTransition(
-            to: target.spaceID,
+            to: target.targetSpaceID,
             on: target.displayIdentifier,
             using: skyLightFramework
           )
@@ -286,23 +289,16 @@ private final class SpaceSwitcher {
     }
   }
 
-  private func postNextSpaceSwitchGestures() throws(SwitchError) -> (
-    spaceID: SpaceID,
-    displayIdentifier: DisplayIdentifier
-  )? {
+  private func postNextSpaceSwitchGestures() throws(SwitchError) -> SwitchRequest? {
     guard
       let switchRequest = pendingSwitchRequest,
       !isWindowManagerOverlaySuppressingDockSwipes,
       NSScreen.screenContainingMouse?.displayIdentifier == switchRequest.displayIdentifier,
       let displaySpaces = skyLightFramework.displaySpaces(for: switchRequest.displayIdentifier),
-      let currentSpaceIndex = displaySpaces.currentSpaceIndex
+      let currentSpaceIndex = displaySpaces.currentSpaceIndex,
+      let targetSpaceIndex = displaySpaces.spaceIDs.firstIndex(of: switchRequest.targetSpaceID),
+      currentSpaceIndex != targetSpaceIndex
     else {
-      return nil
-    }
-
-    let targetSpaceIndex = min(switchRequest.targetSpaceIndex, displaySpaces.spaceIDs.count - 1)
-
-    guard currentSpaceIndex != targetSpaceIndex else {
       return nil
     }
 
@@ -321,7 +317,7 @@ private final class SpaceSwitcher {
       }
     }
 
-    return (displaySpaces.spaceIDs[targetSpaceIndex], displaySpaces.displayIdentifier)
+    return switchRequest
   }
 
   private func post(_ event: DockSwipeEvent) throws(SwitchError) {
