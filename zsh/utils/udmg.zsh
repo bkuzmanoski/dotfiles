@@ -38,44 +38,25 @@ function udmg() {
     return 0
   fi
 
-  local raw_output="$(hdiutil info -plist | plutil -convert json -o - - | jq -r '.images[]? | select(."system-entities" != null and (."system-entities" | length) > 0) | "\(.["system-entities"][0]["dev-entry"])\t\(.["image-path"])"' 2>/dev/null)"
+  local raw_output="$(hdiutil info -plist | plutil -convert json -o - - | jq -r '.images[]? | select(."system-entities" != null and (."system-entities" | length) > 0) | "\(.["owner-uid"] // -1)\t\(.["system-entities"][0]["dev-entry"])\t\(.["image-path"])"' 2>/dev/null)"
 
   if [[ -z "${raw_output}" ]]; then
     print "No mounted DMG images found."
     return 0
   fi
 
-  local -a system_image_patterns=(
-    "/System/"
-    "/Library/Apple/"
-    "/Library/Developer/CoreSimulator/"
-    "/private/var/db/"
-  )
-  local -a mounted_dmgs=(${(f)raw_output})
+  local -a mounted_dmgs=()
   local -i skipped_count=0
 
-  if ((${#flag_all} == 0)); then
-    local -a user_dmgs=()
-
-    for entry in "${mounted_dmgs[@]}"; do
-      local -i is_system=0
-
-      for pattern in "${system_image_patterns[@]}"; do
-        if [[ "${entry#*$'\t'}" == ${pattern}* ]]; then
-          is_system=1
-          break
-        fi
-      done
-
-      if ((is_system)); then
-        ((skipped_count++))
-      else
-        user_dmgs+=("${entry}")
-      fi
-    done
-
-    mounted_dmgs=("${user_dmgs[@]}")
-  fi
+  # Images attached by other users (e.g. root-owned cryptexes, Xcode's Developer Disk Image, simulator runtimes) are
+  # treated as system images; their owning daemons typically dissent to being ejected.
+  for entry in "${(f)raw_output}"; do
+    if ((${#flag_all} == 0)) && [[ "${entry%%$'\t'*}" != "${UID}" ]]; then
+      ((skipped_count++))
+    else
+      mounted_dmgs+=("${entry#*$'\t'}")
+    fi
+  done
 
   if ((${#mounted_dmgs[@]} == 0)); then
     if ((skipped_count > 0)); then
