@@ -4,6 +4,17 @@ extension CGEventFlags {
   static let modifierFlagsMask: CGEventFlags = [.maskControl, .maskAlternate, .maskShift, .maskCommand]
   static let maskLeftCommand = CGEventFlags(rawValue: 0x08)
   static let maskRightCommand = CGEventFlags(rawValue: 0x10)
+
+  // Ordered as macOS displays modifiers in menus.
+  private static let modifierKeySymbolTable: [(flag: CGEventFlags, symbol: String)] = [
+    (.maskSecondaryFn, "fn"),
+    (.maskControl, "⌃"),
+    (.maskAlternate, "⌥"),
+    (.maskShift, "⇧"),
+    (.maskCommand, "⌘")
+  ]
+
+  var modifierKeySymbols: String { Self.modifierKeySymbolTable.filter { contains($0.flag) }.map(\.symbol).joined() }
 }
 
 extension CGEventType {

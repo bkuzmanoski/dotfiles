@@ -54,7 +54,7 @@ private final class ZoomManager {
         Event tap active: \(eventTap.isActive)
         Event tap Mach port valid: \(eventTap.isMachPortValid)
         Zooming: \(isZooming)
-        Modifier key: \(modifierKey.rawValue)
+        Modifier key: \(modifierKey.modifierKeySymbols)
         Zoom sensitivity: \(zoomSensitivity)
       """
     )
