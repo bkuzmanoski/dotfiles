@@ -100,6 +100,7 @@ function resolve_shared_sources() {
 
   local -a files_to_scan=("$1")
   local -a shared_sources=()
+  local shared_source_name
 
   while ((${#files_to_scan[@]} > 0)); do
     local scanned_file="${files_to_scan[1]}"
@@ -110,8 +111,6 @@ function resolve_shared_sources() {
     local -a shared_directives=("${(@M)leading_comment_block:#"${SWIFT_SHARED_DIRECTIVE_PREFIX}"*}")
     # shellcheck disable=SC2086,SC2206 # Intentionally split the directives into names.
     local -a shared_source_names=(${=shared_directives#"${SWIFT_SHARED_DIRECTIVE_PREFIX}"})
-
-    local shared_source_name
 
     for shared_source_name in "${shared_source_names[@]}"; do
       local shared_source="${SWIFT_SHARED_SOURCES_DIR}/${shared_source_name}.swift"
