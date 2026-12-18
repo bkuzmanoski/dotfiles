@@ -11,7 +11,7 @@ private enum Configuration {
 }
 
 @MainActor
-private final class ApplicationManager {
+private final class ApplicationManager: AgentController {
   private enum Action {
     case launch
     case quit
@@ -26,12 +26,10 @@ private final class ApplicationManager {
     !NSRunningApplication.runningApplications(withBundleIdentifier: Configuration.applicationBundleIdentifier).isEmpty
   }
 
-  private let startDate = Date.now
   private var defaultOutputDevice: AudioDevice?
   private var defaultOutputDeviceName: String?
   private var isTargetDeviceDefaultOutput = false
   private var pendingAction: PendingAction?
-  // Held to keep the observer alive; optional so its callbacks can capture `[weak self]` during `init`.
   private var defaultAudioDeviceObserver: DefaultAudioDeviceObserver?
 
   init() {
@@ -54,17 +52,13 @@ private final class ApplicationManager {
     pendingAction?.task.cancel()
   }
 
-  func logDiagnosticReport() {
-    Log.info(
-      """
-      Diagnostic report:
-        Started: \(startDate.formatted(.dateTime))
-        Default output device: \(defaultOutputDevice.map { "\(defaultOutputDeviceName ?? "<unknown>") (\($0.id))" } ?? "<none>")
-        Target device is default output: \(isTargetDeviceDefaultOutput)
-        Application running: \(Self.isApplicationRunning)
-        Pending action: \(pendingAction.map { "\($0.action)" } ?? "<none>")
-      """
-    )
+  func diagnosticLines() -> [String] {
+    return [
+      "Default output device: \(defaultOutputDevice.map { "\(defaultOutputDeviceName ?? "<unknown>") (\($0.id))" } ?? "<none>")",
+      "Target device is default output: \(isTargetDeviceDefaultOutput)",
+      "Application running: \(Self.isApplicationRunning)",
+      "Pending action: \(pendingAction.map { "\($0.action)" } ?? "<none>")"
+    ]
   }
 
   private func handleDefaultOutputDeviceChange(_ defaultOutputDevice: AudioDevice?) throws(AudioDevice.Error) {
@@ -162,36 +156,11 @@ private final class ApplicationManager {
   }
 }
 
-@MainActor
-private final class AppDelegate: NSObject, AgentDelegate {
-  private var applicationManager: ApplicationManager?
-
-  func applicationDidFinishLaunching(_ notification: Notification) {
-    self.applicationManager = ApplicationManager()
-  }
-
-  func applicationWillTerminate(_ notification: Notification) {
-    self.applicationManager = nil
-  }
-
-  func handleIPCCommand(_ ipcCommand: IPCCommand) {
-    switch ipcCommand {
-    case .printLog: applicationManager?.logDiagnosticReport()
-    case .quit: NSApplication.shared.terminate(nil)
-    }
-  }
-}
-
-private enum IPCCommand: String, AgentIPCCommand {
-  case printLog = "print-log"
-  case quit
-}
-
 @main
 enum AutoLaunchCoreEQ {
   static func main() {
     Agent.run(subsystem: Configuration.subsystem, activationPolicy: .prohibited) {
-      AppDelegate()
+      return ApplicationManager()
     }
   }
 }

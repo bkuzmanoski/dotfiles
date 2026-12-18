@@ -1,4 +1,4 @@
-// Shared: Log Permission
+// Shared: Log NotificationCenter Permission
 
 import AppKit
 
@@ -32,20 +32,27 @@ final class EventTap {
     }
   }
 
-  var isActive: Bool { tap.map { CGEvent.tapIsEnabled(tap: $0.machPort) } ?? false }
-  var isMachPortValid: Bool { tap.map { CFMachPortIsValid($0.machPort) } ?? false }
+  var diagnosticLines: [String] {
+    [
+      "Event tap active: \(isActive)",
+      "Event tap Mach port valid: \(isMachPortValid)"
+    ]
+  }
 
-  private static let restoreTriggers: [(center: NotificationCenter, name: Notification.Name)] = [
+  private static let restoreNotifications: [(center: NotificationCenter, name: Notification.Name)] = [
     (NSWorkspace.shared.notificationCenter, NSWorkspace.screensDidWakeNotification),
     (NSWorkspace.shared.notificationCenter, NSWorkspace.sessionDidBecomeActiveNotification),
-    (DistributedNotificationCenter.default(), Notification.Name("com.apple.screenIsUnlocked"))
+    (DistributedNotificationCenter.default(), DistributedNotificationCenter.screenIsUnlockedNotification)
   ]
 
   private let location: CGEventTapLocation
   private let options: CGEventTapOptions
   private let eventMask: CGEventMask
-  private var restoreTriggerObservationTasks: [Task<Void, Never>] = []
+  private var observationTasks: [Task<Void, Never>] = []
   private var tap: (machPort: CFMachPort, runLoopSource: CFRunLoopSource)?
+
+  private var isActive: Bool { tap.map { CGEvent.tapIsEnabled(tap: $0.machPort) } ?? false }
+  private var isMachPortValid: Bool { tap.map { CFMachPortIsValid($0.machPort) } ?? false }
 
   convenience init(location: CGEventTapLocation, filtering eventTypes: [CGEventType]) throws {
     try Permission.systemAndAppProtectionOverride.ensureGranted()
@@ -64,24 +71,15 @@ final class EventTap {
 
     try createTap()
 
-    // Use separate `@MainActor` tasks instead of `withDiscardingTaskGroup` as nonisolated `group.addTask` bounces every
-    // event through the cooperative pool. `group.addTask { @MainActor [weak self] in }` hits a Swift 6.4 `-O -wmo`
-    // region-based isolation compiler bug.
-    self.restoreTriggerObservationTasks = Self.restoreTriggers.map { restoreTrigger in
-      Task { [weak self] in
-        for await _ in restoreTrigger.center.notifications(named: restoreTrigger.name) {
-          guard let self else {
-            break
-          }
-
-          restoreTapIfNeeded()
-        }
+    self.observationTasks = Self.restoreNotifications.map { notificationCenter, notificationName in
+      notificationCenter.observe(notificationName, for: self) { eventTap in
+        eventTap.restoreTapIfNeeded()
       }
     }
   }
 
   isolated deinit {
-    for task in restoreTriggerObservationTasks {
+    for task in observationTasks {
       task.cancel()
     }
 

@@ -54,8 +54,8 @@ private extension CFDictionary {
 }
 
 private extension UnsignedInteger {
-  func delta(since earlierValue: Self) -> Self {
-    return self > earlierValue ? self - earlierValue : 0
+  func delta(since previousValue: Self) -> Self {
+    return self > previousValue ? self - previousValue : 0
   }
 }
 
@@ -306,15 +306,17 @@ private struct TransferByteCounts {
     lhs.outbound += rhs.outbound
   }
 
-  func delta(since earlierByteCounts: TransferByteCounts) -> TransferByteCounts {
+  func delta(since previousByteCounts: TransferByteCounts) -> TransferByteCounts {
     return TransferByteCounts(
-      inbound: inbound.delta(since: earlierByteCounts.inbound),
-      outbound: outbound.delta(since: earlierByteCounts.outbound)
+      inbound: inbound.delta(since: previousByteCounts.inbound),
+      outbound: outbound.delta(since: previousByteCounts.outbound)
     )
   }
 }
 
 private struct TransferRates {
+  static let zero = TransferRates(inboundBytesPerSecond: 0, outboundBytesPerSecond: 0)
+
   let inboundBytesPerSecond: Double
   let outboundBytesPerSecond: Double
 
@@ -327,7 +329,7 @@ private struct TransferRates {
 
   init(byteCounts: TransferByteCounts, elapsed elapsedDuration: Duration) {
     guard elapsedDuration > .zero else {
-      self.init(inboundBytesPerSecond: 0, outboundBytesPerSecond: 0)
+      self = .zero
       return
     }
 
@@ -356,13 +358,13 @@ private struct SystemUsageSampler {
   private struct DiskSampler {
     private var previousDriveByteCounts: [UInt64: TransferByteCounts] = [:]
 
-    mutating func byteCountsSinceLastSample() -> TransferByteCounts {
+    mutating func byteCountsSincePreviousSample() -> TransferByteCounts {
       let driveByteCounts = Self.driveByteCounts()
 
       var byteCounts = TransferByteCounts.zero
 
-      for (driveID, currentByteCounts) in driveByteCounts {
-        if let previousByteCounts = previousDriveByteCounts[driveID] {
+      for (driveIdentifier, currentByteCounts) in driveByteCounts {
+        if let previousByteCounts = previousDriveByteCounts[driveIdentifier] {
           byteCounts += currentByteCounts.delta(since: previousByteCounts)
         }
       }
@@ -396,10 +398,10 @@ private struct SystemUsageSampler {
           IOObjectRelease(service)
         }
 
-        var driveID: UInt64 = 0
+        var driveIdentifier: UInt64 = 0
 
         guard
-          IORegistryEntryGetRegistryEntryID(service, &driveID) == KERN_SUCCESS,
+          IORegistryEntryGetRegistryEntryID(service, &driveIdentifier) == KERN_SUCCESS,
           let statistics = IORegistryEntryCreateCFProperty(
             service,
             kIOBlockStorageDriverStatisticsKey as CFString,
@@ -413,7 +415,7 @@ private struct SystemUsageSampler {
 
         let statisticsDictionary = unsafeDowncast(statistics, to: CFDictionary.self)
 
-        driveByteCounts[driveID] = TransferByteCounts(
+        driveByteCounts[driveIdentifier] = TransferByteCounts(
           inbound: statisticsDictionary.byteCount(forKey: kIOBlockStorageDriverStatisticsBytesReadKey as CFString),
           outbound: statisticsDictionary.byteCount(forKey: kIOBlockStorageDriverStatisticsBytesWrittenKey as CFString)
         )
@@ -427,7 +429,7 @@ private struct SystemUsageSampler {
     private var interfaceListBuffer = [UInt8](repeating: 0, count: 4096)
     private var previousInterfaceByteCounts: [UInt16: TransferByteCounts] = [:]
 
-    mutating func byteCountsSinceLastSample() -> TransferByteCounts {
+    mutating func byteCountsSincePreviousSample() -> TransferByteCounts {
       guard let interfaceListLength = readInterfaceList() else {
         return .zero
       }
@@ -517,8 +519,8 @@ private struct SystemUsageSampler {
   mutating func sample() -> SystemUsage {
     let sampleInterval = sampleClock.nextInterval()
     let cpuLoadInfo = MachHost.cpuLoadInfo()
-    let diskByteCounts = diskSampler.byteCountsSinceLastSample()
-    let networkByteCounts = networkSampler.byteCountsSinceLastSample()
+    let diskByteCounts = diskSampler.byteCountsSincePreviousSample()
+    let networkByteCounts = networkSampler.byteCountsSincePreviousSample()
 
     let cpuUsage: CPUUsage
 
@@ -603,7 +605,7 @@ private extension RunningProcess {
     )
   }
 
-  func listThreadIdentifiers(into buffer: inout [UInt64]) throws(Errno) -> Int {
+  func readThreadIdentifiers(into buffer: inout [UInt64]) throws(Errno) -> Int {
     while true {
       let byteCount = buffer.withUnsafeMutableBytes { bytes in
         proc_pidinfo(processIdentifier, Self.listThreadIdentifiersFlavor, 0, bytes.baseAddress, Int32(bytes.count))
@@ -903,7 +905,7 @@ private final class NetworkFlowMonitor {
     }
   }
 
-  func byteCountsSinceLastSample() async -> [pid_t: TransferByteCounts] {
+  func byteCountsSincePreviousSample() async -> [pid_t: TransferByteCounts] {
     guard let manager else {
       return [:]
     }
@@ -961,8 +963,7 @@ private final class NetworkFlowMonitor {
   }
 }
 
-@MainActor
-private final class ProcessUsageSampler {
+private struct ProcessUsageSampler {
   private struct TrackedProcess {
     let metadata: ProcessMetadata
     let bsdInfo: RunningProcess.BSDInfo?
@@ -1012,20 +1013,13 @@ private final class ProcessUsageSampler {
     }
   }
 
-  private let networkFlowMonitor: NetworkFlowMonitor
   private var sampleClock = SampleClock()
   private var trackedProcesses: [pid_t: TrackedProcess] = [:]
   private var processIdentifierBuffer = [pid_t](repeating: 0, count: 1024)
   private var sampleGeneration: UInt64 = 0
   private var previousProcessOwnerCount = 0
 
-  init(networkFlowMonitor: NetworkFlowMonitor) {
-    self.networkFlowMonitor = networkFlowMonitor
-  }
-
-  func sample() async -> ProcessUsageSnapshot {
-    var networkByteCounts = await networkFlowMonitor.byteCountsSinceLastSample()
-
+  mutating func sample(networkByteCounts: consuming [pid_t: TransferByteCounts]) -> ProcessUsageSnapshot {
     let sampleInterval = sampleClock.nextInterval()
     let processIdentifierCount = RunningProcess.readAllProcessIdentifiers(into: &processIdentifierBuffer)
 
@@ -1054,9 +1048,11 @@ private final class ProcessUsageSampler {
       }
 
       let bsdInfo = runningProcess.bsdInfo
+
       let trackedProcess = trackedProcesses[processIdentifier].flatMap { trackedProcess in
         trackedProcess.sample.startTime == sample.startTime ? trackedProcess : nil
       }
+
       let metadata: ProcessMetadata
 
       // Because `exec` preserves the PID and start time, changed command or parent data invalidates cached metadata.
@@ -1193,7 +1189,7 @@ private struct ThreadUsageSampler {
       throw .noSuchProcess
     }
 
-    let threadIdentifierCount = try process.listThreadIdentifiers(into: &threadIdentifierBuffer)
+    let threadIdentifierCount = try process.readThreadIdentifiers(into: &threadIdentifierBuffer)
     let sampleInterval = sampleClock.nextInterval()
 
     var threadMeasurements: [ThreadMeasurement] = []
@@ -1305,50 +1301,35 @@ private struct StickyOrdering<Element: Identifiable> {
   }
 }
 
-@MainActor
-private final class ProcessUsageState {
-  private(set) var systemUsage: SystemUsage
+private struct ProcessUsageState {
   private(set) var snapshot: ProcessUsageSnapshot
 
   private let options: CommandLineOptions
-  private let processUsageSampler: ProcessUsageSampler
-  private var systemUsageSampler: SystemUsageSampler
+  private var sampler = ProcessUsageSampler()
   private var ordering = StickyOrdering<ProcessOwnerUsage>()
 
-  init(options: CommandLineOptions) async throws {
-    let processUsageSampler = ProcessUsageSampler(networkFlowMonitor: try NetworkFlowMonitor())
-
-    var systemUsageSampler = SystemUsageSampler()
-
+  init(options: CommandLineOptions, networkByteCounts: [pid_t: TransferByteCounts]) {
     self.options = options
-    self.systemUsage = systemUsageSampler.sample()
-    self.snapshot = await processUsageSampler.sample()
-    self.processUsageSampler = processUsageSampler
-    self.systemUsageSampler = systemUsageSampler
+    self.snapshot = sampler.sample(networkByteCounts: networkByteCounts)
 
-    self.snapshot.processOwners.removeAll(where: isExcluded)
-    self.ordering.arrange(&snapshot.processOwners, by: options.sortColumn.precedes, reorder: true)
+    filterAndArrangeProcessOwners(reorder: true)
   }
 
-  func refresh(reorder shouldReorder: Bool) async {
-    let systemUsage = systemUsageSampler.sample()
+  mutating func refresh(networkByteCounts: consuming [pid_t: TransferByteCounts], reorder shouldReorder: Bool) {
+    let wasBaseline = snapshot.isBaseline
 
-    var snapshot = await processUsageSampler.sample()
+    self.snapshot = sampler.sample(networkByteCounts: networkByteCounts)
 
-    snapshot.processOwners.removeAll(where: isExcluded)
-
-    self.ordering.arrange(
-      &snapshot.processOwners,
-      by: options.sortColumn.precedes,
-      reorder: shouldReorder || self.snapshot.isBaseline
-    )
-
-    self.systemUsage = systemUsage
-    self.snapshot = snapshot
+    filterAndArrangeProcessOwners(reorder: shouldReorder || wasBaseline)
   }
 
-  private func isExcluded(_ processOwnerUsage: ProcessOwnerUsage) -> Bool {
-    return (options.showsApplicationsOnly && processOwnerUsage.processOwner.kind != .application)
+  private mutating func filterAndArrangeProcessOwners(reorder shouldReorder: Bool) {
+    self.snapshot.processOwners.removeAll { [options] in Self.isExcluded($0, options: options) }
+    self.ordering.arrange(&snapshot.processOwners, by: options.sortColumn.precedes, reorder: shouldReorder)
+  }
+
+  private static func isExcluded(_ processOwnerUsage: ProcessOwnerUsage, options: CommandLineOptions) -> Bool {
+    return (options.shouldShowApplicationsOnly && processOwnerUsage.processOwner.kind != .application)
       || options.nameFilter?.matches(processOwnerUsage.processOwner) == false
   }
 }
@@ -1468,8 +1449,8 @@ private enum CharacterWidthModel {
 
   func columnWidth(of character: Character) -> Int {
     switch self {
-    case .graphemeClusters: Self.graphemeClusterWidth(of: character)
-    case .codePoints: character.unicodeScalars.reduce(0) { $0 + Self.codePointWidth(of: $1) }
+    case .graphemeClusters: return Self.graphemeClusterWidth(of: character)
+    case .codePoints: return character.unicodeScalars.reduce(0) { $0 + Self.codePointWidth(of: $1) }
     }
   }
 
@@ -1497,8 +1478,8 @@ private enum CharacterWidthModel {
 
   private static func codePointWidth(of scalar: Unicode.Scalar) -> Int {
     switch scalar {
-    case "\u{200D}", "\u{20E3}": 1 // Terminal.app renders these scalars one column wide.
-    default: max(Int(wcwidth(wchar_t(scalar.value))), 0)
+    case "\u{200D}", "\u{20E3}": return 1 // Terminal.app renders these scalars one column wide.
+    default: return max(Int(wcwidth(wchar_t(scalar.value))), 0)
     }
   }
 }
@@ -1511,7 +1492,7 @@ private extension String {
   }
 
   private var composition: Composition {
-    var containsEscapeSequence = false
+    var hasEscapeSequence = false
 
     for byte in utf8 {
       if byte >= 0x80 {
@@ -1519,24 +1500,24 @@ private extension String {
       }
 
       if byte == ANSIEscapeSequence.Byte.escape {
-        containsEscapeSequence = true
+        hasEscapeSequence = true
       }
     }
 
-    return containsEscapeSequence ? .asciiWithEscapeSequences : .plainASCII
+    return hasEscapeSequence ? .asciiWithEscapeSequences : .plainASCII
   }
 
   func truncated(toVisibleWidth width: Int, characterWidthModel: CharacterWidthModel) -> String {
     return truncatedReportingVisibleWidth(
       toVisibleWidth: width,
-      trimsWhitespaceBeforeEllipsis: false,
+      shouldTrimWhitespaceBeforeEllipsis: false,
       characterWidthModel: characterWidthModel
     ).text
   }
 
   func truncatedReportingVisibleWidth(
     toVisibleWidth width: Int,
-    trimsWhitespaceBeforeEllipsis: Bool,
+    shouldTrimWhitespaceBeforeEllipsis: Bool,
     characterWidthModel: CharacterWidthModel
   ) -> (text: String, visibleWidth: Int) {
     let composition = self.composition
@@ -1568,7 +1549,7 @@ private extension String {
     var visiblePrefix = self[..<ellipsisIndex]
     var visiblePrefixWidth = ellipsisColumnCount
 
-    if trimsWhitespaceBeforeEllipsis {
+    if shouldTrimWhitespaceBeforeEllipsis {
       while let lastCharacter = visiblePrefix.last, lastCharacter.isWhitespace {
         visiblePrefix.removeLast()
         visiblePrefixWidth -= characterWidthModel.columnWidth(of: lastCharacter)
@@ -1675,13 +1656,17 @@ private struct TextCell {
     case transferRates(TransferRates)
   }
 
+  static let empty = TextCell("")
+  static let transferRatesWidth = transferRateWidth * 2 + 1
+
   private static let byteCountWidth = 8
   private static let inboundSymbol = "↓"
   private static let outboundSymbol = "↑"
   private static let transferRateWidth = byteCountWidth + 1 + inboundSymbol.count
-
-  static let empty = TextCell("")
-  static let transferRatesWidth = transferRateWidth * 2 + 1
+  private static let zeroTransferRates = (
+    graphemeClusters: renderedTransferRates(.zero, characterWidthModel: .graphemeClusters),
+    codePoints: renderedTransferRates(.zero, characterWidthModel: .codePoints)
+  )
 
   private let content: Content
 
@@ -1720,14 +1705,14 @@ private struct TextCell {
       )
 
     case .transferRates(let transferRates):
-      let text = [
-        TextCell(byteCount: transferRates.inboundBytesPerSecond, suffix: " \(Self.inboundSymbol)"),
-        TextCell(byteCount: transferRates.outboundBytesPerSecond, suffix: " \(Self.outboundSymbol)")
-      ]
-      .map { cell in
-        cell.rendered(width: Self.transferRateWidth, alignment: .trailing, characterWidthModel: characterWidthModel)
+      if width == Self.transferRatesWidth, transferRates.totalBytesPerSecond == 0 {
+        switch characterWidthModel {
+        case .graphemeClusters: return Self.zeroTransferRates.graphemeClusters
+        case .codePoints: return Self.zeroTransferRates.codePoints
+        }
       }
-      .joined(separator: " ")
+
+      let text = Self.renderedTransferRates(transferRates, characterWidthModel: characterWidthModel)
 
       guard width >= Self.transferRatesWidth else {
         return Self.rendered(
@@ -1743,6 +1728,18 @@ private struct TextCell {
     }
   }
 
+  private static func renderedTransferRates(
+    _ transferRates: TransferRates,
+    characterWidthModel: CharacterWidthModel
+  ) -> String {
+    return [
+      TextCell(byteCount: transferRates.inboundBytesPerSecond, suffix: " \(inboundSymbol)"),
+      TextCell(byteCount: transferRates.outboundBytesPerSecond, suffix: " \(outboundSymbol)")
+    ]
+    .map { $0.rendered(width: transferRateWidth, alignment: .trailing, characterWidthModel: characterWidthModel) }
+    .joined(separator: " ")
+  }
+
   private static func rendered(
     _ text: String,
     emphasis: TextEmphasis,
@@ -1752,7 +1749,7 @@ private struct TextCell {
   ) -> String {
     let (truncatedText, visibleWidth) = text.truncatedReportingVisibleWidth(
       toVisibleWidth: width,
-      trimsWhitespaceBeforeEllipsis: true,
+      shouldTrimWhitespaceBeforeEllipsis: true,
       characterWidthModel: characterWidthModel
     )
     return aligned(truncatedText.emphasized(emphasis), visibleWidth: visibleWidth, toWidth: width, alignment: alignment)
@@ -1774,7 +1771,7 @@ private struct TextCell {
 }
 
 private enum ProcessColumn: String, TableColumnSet {
-  case pid
+  case processIdentifier = "pid"
   case name
   case cpu
   case memory
@@ -1786,7 +1783,7 @@ private enum ProcessColumn: String, TableColumnSet {
 
   var title: String {
     switch self {
-    case .pid: "PID"
+    case .processIdentifier: "PID"
     case .name: "APPLICATION"
     case .cpu: "CPU %"
     case .memory: "MEMORY"
@@ -1797,7 +1794,7 @@ private enum ProcessColumn: String, TableColumnSet {
 
   var fixedWidth: Int? {
     switch self {
-    case .pid: 5
+    case .processIdentifier: 5
     case .name: nil
     case .cpu: 6
     case .memory: 9
@@ -1810,7 +1807,7 @@ private enum ProcessColumn: String, TableColumnSet {
   static func cells(processIdentifier: pid_t?, nameCell: TextCell, resourceUsage: ResourceUsage) -> [TextCell] {
     return visibleColumns.map { column in
       switch column {
-      case .pid:
+      case .processIdentifier:
         TextCell(processIdentifier.map { String($0) } ?? "")
 
       case .name:
@@ -1837,7 +1834,7 @@ private enum ProcessColumn: String, TableColumnSet {
 
   func precedes(_ lhs: ProcessOwnerUsage, _ rhs: ProcessOwnerUsage) -> Bool {
     switch self {
-    case .pid: return lhs.processOwner.processIdentifier < rhs.processOwner.processIdentifier
+    case .processIdentifier: return lhs.processOwner.processIdentifier < rhs.processOwner.processIdentifier
     case .name: return Self.precedesByName(lhs, rhs)
     case .cpu: return Self.precedes(lhs, rhs, descendingBy: { $0.usage.rates?.cpuPercentage ?? 0 })
     case .memory: return Self.precedes(lhs, rhs, descendingBy: \.usage.memoryFootprint)
@@ -1991,14 +1988,14 @@ private struct Table {
     static func rows(for processes: [ProcessUsage], ownedBy processOwner: ProcessOwner) -> [Row] {
       let processIdentifiers = Set(processes.map(\.process.processIdentifier))
 
-      var childrenByParentIdentifier: [pid_t: [ProcessUsage]] = [:]
+      var childrenByParentProcessIdentifier: [pid_t: [ProcessUsage]] = [:]
       var roots: [ProcessUsage] = []
 
       for processUsage in processes {
         if let parentProcessIdentifier = processUsage.process.parentProcessIdentifier,
           processIdentifiers.contains(parentProcessIdentifier)
         {
-          childrenByParentIdentifier[parentProcessIdentifier, default: []].append(processUsage)
+          childrenByParentProcessIdentifier[parentProcessIdentifier, default: []].append(processUsage)
         } else {
           roots.append(processUsage)
         }
@@ -2016,7 +2013,7 @@ private struct Table {
           )
         )
 
-        let children = childrenByParentIdentifier[
+        let children = childrenByParentProcessIdentifier[
           processUsage.process.processIdentifier,
           default: []
         ].sorted { $0.process.processIdentifier < $1.process.processIdentifier }
@@ -2154,7 +2151,7 @@ private struct TableViewport {
 
     let pageLength = max(rowCapacity, 1)
 
-    let navigation: (rowOffset: Int, scrollsViewport: Bool)
+    let navigation: (rowOffset: Int, shouldScrollViewport: Bool)
 
     switch destination {
     case .firstRow: navigation = (-rows.count, true)
@@ -2165,7 +2162,7 @@ private struct TableViewport {
     case .nextPage: navigation = (pageLength, true)
     }
 
-    if navigation.scrollsViewport {
+    if navigation.shouldScrollViewport {
       self.scrollOffset = (scrollOffset + navigation.rowOffset).clamped(
         to: 0...Self.maximumScrollOffset(rowCount: rows.count, rowCapacity: rowCapacity)
       )
@@ -2173,7 +2170,7 @@ private struct TableViewport {
 
     if selectedRowID != nil {
       selectRow(at: rowIndex + navigation.rowOffset, in: rows)
-    } else if !navigation.scrollsViewport {
+    } else if !navigation.shouldScrollViewport {
       selectRow(at: scrollOffset, in: rows)
     }
 
@@ -2257,11 +2254,11 @@ private enum SummaryRenderer {
   private static let separator = "  "
 
   static func lines(
-    for processSnapshot: ProcessUsageSnapshot,
+    for processUsageSnapshot: ProcessUsageSnapshot,
     systemUsage: SystemUsage,
     characterWidthModel: CharacterWidthModel
   ) -> [String] {
-    let rows = Self.rows(for: processSnapshot, systemUsage: systemUsage)
+    let rows = Self.rows(for: processUsageSnapshot, systemUsage: systemUsage)
     let titleWidth = rows.map(\.title.count).max() ?? 0
     let valueWidths = maximumFieldWidths(in: rows, \.valueWidth)
     let labelWidths = maximumFieldWidths(in: rows, \.label.count)
@@ -2297,21 +2294,21 @@ private enum SummaryRenderer {
     }
   }
 
-  private static func rows(for processSnapshot: ProcessUsageSnapshot, systemUsage: SystemUsage) -> [Row] {
-    let hasRestrictedProcesses = processSnapshot.restrictedProcessCount > 0
+  private static func rows(for processUsageSnapshot: ProcessUsageSnapshot, systemUsage: SystemUsage) -> [Row] {
+    let hasRestrictedProcesses = processUsageSnapshot.restrictedProcessCount > 0
     let processCountField =
       hasRestrictedProcesses
       ? Field(
-        count: processSnapshot.processes.count,
-        of: processSnapshot.processes.count + processSnapshot.restrictedProcessCount,
+        count: processUsageSnapshot.processes.count,
+        of: processUsageSnapshot.processes.count + processUsageSnapshot.restrictedProcessCount,
         label: "accessible"
       )
-      : Field(count: processSnapshot.processes.count, label: "total")
+      : Field(count: processUsageSnapshot.processes.count, label: "total")
 
     return [
       Row(
         title: "Processes",
-        fields: [processCountField, Field(count: processSnapshot.applicationCount, label: "applications")],
+        fields: [processCountField, Field(count: processUsageSnapshot.applicationCount, label: "applications")],
         trailingNote: hasRestrictedProcesses ? "(run with sudo to show all)" : nil
       ),
       Row(
@@ -2376,7 +2373,7 @@ private enum FrameRenderer {
     let characterWidthModel: CharacterWidthModel
     let rowCapacity: Int
     let flexibleColumnWidth: Int
-    let truncatesTableLines: Bool
+    let shouldTruncateTableLines: Bool
   }
 
   private static let columnSeparator = "  "
@@ -2401,7 +2398,7 @@ private enum FrameRenderer {
       characterWidthModel: characterWidthModel,
       rowCapacity: max(size.rows - summaryLineCount - tableLeadingLineCount - trailingLineCount, 0),
       flexibleColumnWidth: max(size.columns - fixedColumnsWidth - scrollbarColumnWidth, minimumFlexibleColumnWidth),
-      truncatesTableLines: size.columns < fixedColumnsWidth + minimumFlexibleColumnWidth + scrollbarColumnWidth
+      shouldTruncateTableLines: size.columns < fixedColumnsWidth + minimumFlexibleColumnWidth + scrollbarColumnWidth
     )
   }
 
@@ -2420,7 +2417,7 @@ private enum FrameRenderer {
 
     var lineCount = 0
 
-    func appendLine(_ line: String, truncates: Bool = true) {
+    func appendLine(_ line: String, truncate shouldTruncate: Bool = true) {
       guard lineCount < size.rows else {
         return
       }
@@ -2430,7 +2427,8 @@ private enum FrameRenderer {
       }
 
       frame += ANSIEscapeSequence.clearEntireLine
-      frame += truncates ? line.truncated(toVisibleWidth: size.columns, characterWidthModel: characterWidthModel) : line
+      frame +=
+        shouldTruncate ? line.truncated(toVisibleWidth: size.columns, characterWidthModel: characterWidthModel) : line
       frame += ANSIEscapeSequence.resetAttributes
       lineCount += 1
     }
@@ -2441,7 +2439,7 @@ private enum FrameRenderer {
 
     appendLine("")
     appendLine(table.caption ?? "")
-    appendLine(headerLine(for: table, layout: layout), truncates: layout.truncatesTableLines)
+    appendLine(headerLine(for: table, layout: layout), truncate: layout.shouldTruncateTableLines)
 
     for (rowIndex, row) in zip(visibleRows.indices, visibleRows) {
       let line = rowLine(
@@ -2452,13 +2450,13 @@ private enum FrameRenderer {
       )
       let isScrollbarThumbRow = thumbRange?.contains(rowIndex - viewport.scrollOffset) ?? false
 
-      appendLine(isScrollbarThumbRow ? "\(line)\(scrollbarThumbCell)" : line, truncates: layout.truncatesTableLines)
+      appendLine(isScrollbarThumbRow ? "\(line)\(scrollbarThumbCell)" : line, truncate: layout.shouldTruncateTableLines)
     }
 
     if let totalCells = table.totalCells {
       appendLine(
         tableLine(columns: table.columns, cells: totalCells, layout: layout),
-        truncates: layout.truncatesTableLines
+        truncate: layout.shouldTruncateTableLines
       )
     }
 
@@ -2511,8 +2509,7 @@ private enum FrameRenderer {
   }
 }
 
-@MainActor
-private final class TerminalSession {
+private struct TerminalSession: ~Copyable {
   enum Error: Swift.Error, LocalizedError {
     case notInteractive
     case failedToReadAttributes(underlyingError: Errno)
@@ -2573,11 +2570,13 @@ private final class TerminalSession {
     self.originalAttributes = attributes
   }
 
-  isolated deinit {
-    deactivate()
+  deinit {
+    if isActive {
+      restoreTerminal()
+    }
   }
 
-  func activate() {
+  mutating func activate() {
     guard !isActive else {
       return
     }
@@ -2605,23 +2604,12 @@ private final class TerminalSession {
     }
   }
 
-  func deactivate() {
+  mutating func deactivate() {
     guard isActive else {
       return
     }
 
-    var attributes = originalAttributes
-
-    tcsetattr(FileDescriptor.standardInput.rawValue, TCSANOW, &attributes)
-    write(
-      """
-      \(ANSIEscapeSequence.disableApplicationCursorKeys)\
-      \(ANSIEscapeSequence.disableGraphemeClustering)\
-      \(ANSIEscapeSequence.enableLineWrapping)\
-      \(ANSIEscapeSequence.showCursor)\
-      \(ANSIEscapeSequence.exitAlternateScreen)
-      """
-    )
+    restoreTerminal()
 
     self.isActive = false
   }
@@ -2634,7 +2622,7 @@ private final class TerminalSession {
     write(frame)
   }
 
-  func takePendingInput() -> [UInt8] {
+  mutating func takePendingInput() -> [UInt8] {
     defer {
       self.pendingInput = []
     }
@@ -2642,11 +2630,26 @@ private final class TerminalSession {
     return pendingInput
   }
 
+  private func restoreTerminal() {
+    var attributes = originalAttributes
+
+    tcsetattr(FileDescriptor.standardInput.rawValue, TCSANOW, &attributes)
+    write(
+      """
+      \(ANSIEscapeSequence.disableApplicationCursorKeys)\
+      \(ANSIEscapeSequence.disableGraphemeClustering)\
+      \(ANSIEscapeSequence.enableLineWrapping)\
+      \(ANSIEscapeSequence.showCursor)\
+      \(ANSIEscapeSequence.exitAlternateScreen)
+      """
+    )
+  }
+
   private func write(_ string: String) {
     _ = try? FileDescriptor.standardOutput.writeAll(string.utf8)
   }
 
-  private func queryCharacterWidthModel() -> CharacterWidthModel {
+  private mutating func queryCharacterWidthModel() -> CharacterWidthModel {
     write("\(ANSIEscapeSequence.requestGraphemeClusteringMode)\(ANSIEscapeSequence.requestPrimaryDeviceAttributes)")
 
     let deadline = ContinuousClock.now + Self.queryReplyTimeout
@@ -2821,7 +2824,7 @@ private enum KeyboardCommand: Equatable {
 
 private enum Screen {
   case processOwners
-  case processTree(owner: ProcessOwner)
+  case processTree(processOwner: ProcessOwner)
   case processThreads(ThreadUsageState)
 
   struct Stack {
@@ -2854,13 +2857,13 @@ private enum Screen {
   }
 
   @MainActor
-  func table(for processSnapshot: ProcessUsageSnapshot, options: CommandLineOptions) -> Table? {
+  func table(for processUsageSnapshot: ProcessUsageSnapshot, options: CommandLineOptions) -> Table? {
     switch self {
     case .processOwners:
-      .processOwners(snapshot: processSnapshot, sortColumn: options.sortColumn, nameFilter: options.nameFilter)
+      .processOwners(snapshot: processUsageSnapshot, sortColumn: options.sortColumn, nameFilter: options.nameFilter)
 
     case .processTree(let processOwner):
-      .processTree(of: processOwner, snapshot: processSnapshot)
+      .processTree(of: processOwner, snapshot: processUsageSnapshot)
 
     case .processThreads(let threadUsageState):
       .processThreads(of: threadUsageState.process, snapshot: threadUsageState.snapshot)
@@ -2869,7 +2872,7 @@ private enum Screen {
 }
 
 @MainActor
-private final class AppController {
+private final class AppTopController {
   private enum Event {
     case redraw
     case suspend
@@ -2927,9 +2930,12 @@ private final class AppController {
   private let options: CommandLineOptions
   private let minimumReorderInterval: Duration
   private let initialRefreshDelay: Duration
-  private let terminalSession: TerminalSession
-  private let processUsageState: ProcessUsageState
-  private var lastReorderInstant: ContinuousClock.Instant?
+  private let networkFlowMonitor: NetworkFlowMonitor
+  private var terminalSession: TerminalSession
+  private var systemUsageSampler = SystemUsageSampler()
+  private var systemUsage: SystemUsage
+  private var processUsageState: ProcessUsageState
+  private var previousReorderInstant: ContinuousClock.Instant?
   private var screens = Screen.Stack()
   private var summaryLines: [String] = []
   private var table: Table?
@@ -2940,7 +2946,12 @@ private final class AppController {
     self.minimumReorderInterval = (options.reorderInterval ?? options.refreshInterval) - options.refreshInterval / 2
     self.initialRefreshDelay = min(options.refreshInterval, Self.maximumInitialRefreshDelay)
     self.terminalSession = try TerminalSession()
-    self.processUsageState = try await ProcessUsageState(options: options)
+    self.networkFlowMonitor = try NetworkFlowMonitor()
+    self.systemUsage = systemUsageSampler.sample()
+    self.processUsageState = ProcessUsageState(
+      options: options,
+      networkByteCounts: await networkFlowMonitor.byteCountsSincePreviousSample()
+    )
   }
 
   func run() async {
@@ -3024,17 +3035,22 @@ private final class AppController {
 
   private func refresh() async {
     let now = ContinuousClock.now
-    let shouldReorder = lastReorderInstant.map { now - $0 >= minimumReorderInterval } ?? true
+    let shouldReorder = previousReorderInstant.map { now - $0 >= minimumReorderInterval } ?? true
 
     if shouldReorder {
-      self.lastReorderInstant = now
+      self.previousReorderInstant = now
     }
 
-    // Sample threads before awaiting the process sample so input handled during the await cannot replace a newly opened
+    // Sample threads before awaiting the network query so input handled during the await cannot replace a newly opened
     // thread screen's baseline with a sample taken only milliseconds later.
     refreshThreads(reorder: shouldReorder)
 
-    await processUsageState.refresh(reorder: shouldReorder)
+    // Keyboard input can read the current snapshot while the network query is suspended.
+    let systemUsage = systemUsageSampler.sample()
+    let networkByteCounts = await networkFlowMonitor.byteCountsSincePreviousSample()
+
+    self.systemUsage = systemUsage
+    self.processUsageState.refresh(networkByteCounts: networkByteCounts, reorder: shouldReorder)
 
     updateSummary()
     updateTable()
@@ -3058,7 +3074,7 @@ private final class AppController {
       return
     }
 
-    screens.viewport.navigate(to: destination, in: table.rows, rowCapacity: tableLayout(for: table).rowCapacity)
+    screens.viewport.navigate(to: destination, in: table.rows, rowCapacity: frameLayout(for: table).rowCapacity)
   }
 
   private func openSelection() {
@@ -3087,7 +3103,7 @@ private final class AppController {
   }
 
   private func showProcessTree(of processOwner: ProcessOwner) {
-    pushScreen(.processTree(owner: processOwner))
+    pushScreen(.processTree(processOwner: processOwner))
   }
 
   private func showThreads(ofProcessWithIdentifier processIdentifier: pid_t) {
@@ -3128,7 +3144,7 @@ private final class AppController {
   private func updateSummary() {
     self.summaryLines = SummaryRenderer.lines(
       for: processUsageState.snapshot,
-      systemUsage: processUsageState.systemUsage,
+      systemUsage: systemUsage,
       characterWidthModel: terminalSession.characterWidthModel
     )
   }
@@ -3142,7 +3158,7 @@ private final class AppController {
     self.table = table
   }
 
-  private func tableLayout(for table: Table) -> FrameRenderer.Layout {
+  private func frameLayout(for table: Table) -> FrameRenderer.Layout {
     return FrameRenderer.layout(
       for: table,
       summaryLineCount: summaryLines.count,
@@ -3156,7 +3172,7 @@ private final class AppController {
       return
     }
 
-    let layout = tableLayout(for: table)
+    let layout = frameLayout(for: table)
 
     screens.viewport.reconcile(with: table.rows, rowCapacity: layout.rowCapacity)
     terminalSession.draw(
@@ -3214,7 +3230,7 @@ private struct CommandLineOptions: ParsableCommandLineOptions {
   private(set) var refreshInterval: Duration = .seconds(2)
   private(set) var reorderInterval: Duration?
   private(set) var sortColumn: ProcessColumn = .cpu
-  private(set) var showsApplicationsOnly = false
+  private(set) var shouldShowApplicationsOnly = false
   private(set) var nameFilter: NameFilter?
 
   init(arguments: some Sequence<String>) throws(CommandLineOptionsError) {
@@ -3247,7 +3263,7 @@ private struct CommandLineOptions: ParsableCommandLineOptions {
         self.nameFilter = NameFilter(value)
 
       case "-a", "--applications-only":
-        self.showsApplicationsOnly = true
+        self.shouldShowApplicationsOnly = true
 
       case "-h", "--help":
         throw .helpRequested
@@ -3286,8 +3302,8 @@ enum AppTop {
     let options = CommandLineOptions.parseOrExit()
 
     do {
-      let appController = try await AppController(options: options)
-      await appController.run()
+      let appTopController = try await AppTopController(options: options)
+      await appTopController.run()
     } catch {
       Log.error("Error: \(error.localizedDescription)")
       exit(EXIT_FAILURE)

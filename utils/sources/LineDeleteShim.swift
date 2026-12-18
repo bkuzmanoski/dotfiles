@@ -9,10 +9,9 @@ private enum Configuration {
 }
 
 @MainActor
-private final class LineDeleteManager {
+private final class LineDeleteManager: AgentController {
   private static let synthesizedEventMarker: Int64 = 0x4c44_4744
 
-  private let startDate = Date.now
   private let targetBundleIdentifiers: Set<String>
   private let eventTap: EventTap
   private var isHandlingDeletePress = false
@@ -49,19 +48,15 @@ private final class LineDeleteManager {
     eventTap.isEnabled = true
   }
 
-  func logDiagnosticReport() {
-    Log.info(
-      """
-      Diagnostic report:
-        Started: \(startDate.formatted(.dateTime))
-        \(Permission.systemAndAppProtectionOverride.diagnosticLine)
-        Event tap active: \(eventTap.isActive)
-        Event tap Mach port valid: \(eventTap.isMachPortValid)
-        Target app focused: \(isTargetApplicationFocused)
-        Handling Delete press: \(isHandlingDeletePress)
-        Target bundle IDs: \(targetBundleIdentifiers.sorted().joined(separator: ", "))
-      """
-    )
+  func diagnosticLines() -> [String] {
+    return
+      [Permission.systemAndAppProtectionOverride.diagnosticLine]
+      + eventTap.diagnosticLines
+      + [
+        "Target application focused: \(isTargetApplicationFocused)",
+        "Handling Delete press: \(isHandlingDeletePress)",
+        "Target bundle identifiers: \(targetBundleIdentifiers.sorted().joined(separator: ", "))"
+      ]
   }
 
   private func handleEvent(_ event: CGEvent) -> Bool {
@@ -102,20 +97,20 @@ private final class LineDeleteManager {
   }
 
   private static func performKeySequence() -> Bool {
-    guard postEvent(virtualKey: CGKeyCode(kVK_LeftArrow), flags: [.maskCommand, .maskShift]) else {
-      Log.error("Failed to synthesize selection event.")
+    guard postKeyPress(virtualKey: CGKeyCode(kVK_LeftArrow), modifierFlags: [.maskCommand, .maskShift]) else {
+      Log.error("Failed to synthesize selection key press.")
       return false
     }
 
-    guard postEvent(virtualKey: CGKeyCode(kVK_Delete), flags: []) else {
-      Log.error("Failed to synthesize delete event.")
+    guard postKeyPress(virtualKey: CGKeyCode(kVK_Delete), modifierFlags: []) else {
+      Log.error("Failed to synthesize delete key press.")
       return false
     }
 
     return true
   }
 
-  private static func postEvent(virtualKey: CGKeyCode, flags: CGEventFlags) -> Bool {
+  private static func postKeyPress(virtualKey: CGKeyCode, modifierFlags: CGEventFlags) -> Bool {
     let events = [true, false].compactMap { isKeyDown in
       CGEvent(keyboardEventSource: nil, virtualKey: virtualKey, keyDown: isKeyDown)
     }
@@ -125,7 +120,7 @@ private final class LineDeleteManager {
     }
 
     for event in events {
-      event.flags = flags
+      event.flags = modifierFlags
       event.eventSourceUserData = synthesizedEventMarker
       event.post(tap: .cghidEventTap)
     }
@@ -134,43 +129,12 @@ private final class LineDeleteManager {
   }
 }
 
-@MainActor
-private final class AppDelegate: NSObject, AgentDelegate {
-  private var lineDeleteManager: LineDeleteManager?
-
-  func applicationDidFinishLaunching(_ notification: Notification) {
-    AXUIElement.setGlobalMessagingTimeout(seconds: 0.05)
-
-    do {
-      self.lineDeleteManager = try LineDeleteManager(targetBundleIdentifiers: Configuration.targetBundleIdentifiers)
-    } catch {
-      Log.error(error.localizedDescription)
-      exit(EXIT_FAILURE)
-    }
-  }
-
-  func applicationWillTerminate(_ notification: Notification) {
-    self.lineDeleteManager = nil
-  }
-
-  func handleIPCCommand(_ ipcCommand: IPCCommand) {
-    switch ipcCommand {
-    case .printLog: lineDeleteManager?.logDiagnosticReport()
-    case .quit: NSApplication.shared.terminate(nil)
-    }
-  }
-}
-
-private enum IPCCommand: String, AgentIPCCommand {
-  case printLog = "print-log"
-  case quit
-}
-
 @main
 enum LineDeleteShim {
   static func main() {
     Agent.run(subsystem: Configuration.subsystem, activationPolicy: .prohibited) {
-      AppDelegate()
+      AXUIElement.setGlobalMessagingTimeout(seconds: 0.05)
+      return try LineDeleteManager(targetBundleIdentifiers: Configuration.targetBundleIdentifiers)
     }
   }
 }

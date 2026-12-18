@@ -1,4 +1,4 @@
-// Shared: Agent Log NSStatusItem
+// Shared: Agent NSStatusItem
 
 import AppKit
 import IOKit.ps
@@ -48,8 +48,8 @@ private struct BatteryStatus: Equatable {
     guard
       description[kIOPSTypeKey] as? String == kIOPSInternalBatteryType,
       let currentCapacity = description[kIOPSCurrentCapacityKey] as? Int,
-      let maxCapacity = description[kIOPSMaxCapacityKey] as? Int,
-      maxCapacity > 0
+      let maximumCapacity = description[kIOPSMaxCapacityKey] as? Int,
+      maximumCapacity > 0
     else {
       return nil
     }
@@ -58,7 +58,7 @@ private struct BatteryStatus: Equatable {
     let timeToEmpty = description[kIOPSTimeToEmptyKey] as? Int
 
     self.isOnBatteryPower = isOnBatteryPower
-    self.chargePercentage = currentCapacity * 100 / maxCapacity
+    self.chargePercentage = currentCapacity * 100 / maximumCapacity
     self.minutesRemaining = isOnBatteryPower ? timeToEmpty.flatMap { $0 >= 0 ? $0 : nil } : nil
   }
 
@@ -101,7 +101,7 @@ private struct BatteryStatus: Equatable {
 }
 
 @MainActor
-private final class StatusItemManager {
+private final class StatusItemManager: AgentController {
   private static let autosaveName = "BatteryWarning"
   private static let pulseAnimationKey = "pulse"
   private static let pulseAnimation: CABasicAnimation = {
@@ -120,7 +120,6 @@ private final class StatusItemManager {
     byReference: true
   )
 
-  private let startDate = Date.now
   private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
   private var isAlwaysVisible = false
   private var batteryStatus: BatteryStatus?
@@ -156,25 +155,27 @@ private final class StatusItemManager {
     batteryStatusObservationTask?.cancel()
   }
 
-  func toggleAlwaysVisible() {
-    self.isAlwaysVisible.toggle()
-    updateStatusItem()
+  func handleCommand(_ command: ToggleAgentCommand) {
+    switch command {
+    case .toggle: toggleAlwaysVisible()
+    }
   }
 
-  func logDiagnosticReport() {
-    Log.info(
-      """
-      Diagnostic report:
-        Started: \(startDate.formatted(.dateTime))
-        Status item visible: \(statusItem.isVisible)
-        Status item always visible: \(isAlwaysVisible)
-        Status item title: \(statusItem.button?.title ?? "<none>")
-        On battery power: \(batteryStatus.map { "\($0.isOnBatteryPower)" } ?? "<no battery>")
-        Charge: \(batteryStatus.map { $0.chargePercentage.formatted(.percent) } ?? "<no battery>")
-        Minutes remaining: \(batteryStatus?.minutesRemaining.map(String.init) ?? "<unknown>")
-        Severity: \(batteryStatus?.severity.map { "\($0)" } ?? "<none>")
-      """
-    )
+  func diagnosticLines() -> [String] {
+    return [
+      "Status item visible: \(statusItem.isVisible)",
+      "Status item always visible: \(isAlwaysVisible)",
+      "Status item title: \(statusItem.button?.title ?? "<none>")",
+      "On battery power: \(batteryStatus.map { "\($0.isOnBatteryPower)" } ?? "<no battery>")",
+      "Charge: \(batteryStatus.map { $0.chargePercentage.formatted(.percent) } ?? "<no battery>")",
+      "Minutes remaining: \(batteryStatus?.minutesRemaining.map(String.init) ?? "<unknown>")",
+      "Severity: \(batteryStatus?.severity.map { "\($0)" } ?? "<none>")"
+    ]
+  }
+
+  private func toggleAlwaysVisible() {
+    self.isAlwaysVisible.toggle()
+    updateStatusItem()
   }
 
   private func updateStatusItem() {
@@ -226,43 +227,11 @@ private final class StatusItemManager {
   }
 }
 
-@MainActor
-private final class AppDelegate: NSObject, AgentDelegate {
-  private var statusItemManager: StatusItemManager?
-
-  func applicationDidFinishLaunching(_ notification: Notification) {
-    do {
-      self.statusItemManager = StatusItemManager(batteryStatusUpdates: try BatteryStatus.updates())
-    } catch {
-      Log.error(error.localizedDescription)
-      exit(EXIT_FAILURE)
-    }
-  }
-
-  func applicationWillTerminate(_ notification: Notification) {
-    self.statusItemManager = nil
-  }
-
-  func handleIPCCommand(_ ipcCommand: IPCCommand) {
-    switch ipcCommand {
-    case .toggle: statusItemManager?.toggleAlwaysVisible()
-    case .printLog: statusItemManager?.logDiagnosticReport()
-    case .quit: NSApplication.shared.terminate(nil)
-    }
-  }
-}
-
-private enum IPCCommand: String, AgentIPCCommand {
-  case toggle
-  case printLog = "print-log"
-  case quit
-}
-
 @main
 enum BatteryWarning {
   static func main() {
     Agent.run(subsystem: Configuration.subsystem, activationPolicy: .accessory) {
-      AppDelegate()
+      return StatusItemManager(batteryStatusUpdates: try BatteryStatus.updates())
     }
   }
 }

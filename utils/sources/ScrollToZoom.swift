@@ -4,21 +4,20 @@ import AppKit
 
 private enum Configuration {
   static let subsystem = "industries.britown.ScrollToZoom"
-  static let modifierKey: CGEventFlags = .maskAlternate
+  static let modifierFlags: CGEventFlags = .maskAlternate
   static let zoomSensitivity = 0.005
 }
 
 @MainActor
-private final class ZoomManager {
-  private let startDate = Date.now
+private final class ZoomManager: AgentController {
   private let modifierFlagsMask = CGEventFlags.modifierFlagsMask.union(.maskSecondaryFn)
-  private let modifierKey: CGEventFlags
+  private let modifierFlags: CGEventFlags
   private let zoomSensitivity: Double
   private let eventTap: EventTap
   private var isZooming = false
 
-  init(modifierKey: CGEventFlags, zoomSensitivity: Double) throws {
-    self.modifierKey = modifierKey
+  init(modifierFlags: CGEventFlags, zoomSensitivity: Double) throws {
+    self.modifierFlags = modifierFlags
     self.zoomSensitivity = zoomSensitivity
     self.eventTap = try EventTap(location: .cgSessionEventTap, filtering: [.scrollWheel])
 
@@ -45,19 +44,15 @@ private final class ZoomManager {
     }
   }
 
-  func logDiagnosticReport() {
-    Log.info(
-      """
-      Diagnostic report:
-        Started: \(startDate.formatted(.dateTime))
-        \(Permission.systemAndAppProtectionOverride.diagnosticLine)
-        Event tap active: \(eventTap.isActive)
-        Event tap Mach port valid: \(eventTap.isMachPortValid)
-        Zooming: \(isZooming)
-        Modifier key: \(modifierKey.modifierKeySymbols)
-        Zoom sensitivity: \(zoomSensitivity)
-      """
-    )
+  func diagnosticLines() -> [String] {
+    return
+      [Permission.systemAndAppProtectionOverride.diagnosticLine]
+      + eventTap.diagnosticLines
+      + [
+        "Zooming: \(isZooming)",
+        "Modifier flags: \(modifierFlags.modifierKeySymbols)",
+        "Zoom sensitivity: \(zoomSensitivity)"
+      ]
   }
 
   private func handleEvent(_ event: CGEvent) -> Bool {
@@ -65,7 +60,7 @@ private final class ZoomManager {
       return false
     }
 
-    guard event.flags.intersection(modifierFlagsMask) == modifierKey else {
+    guard event.flags.intersection(modifierFlagsMask) == modifierFlags else {
       if isZooming {
         self.isZooming = false
         postZoomGestureEvent(withPhase: .cancelled)
@@ -133,44 +128,11 @@ private final class ZoomManager {
   }
 }
 
-@MainActor
-private final class AppDelegate: NSObject, AgentDelegate {
-  private var zoomManager: ZoomManager?
-
-  func applicationDidFinishLaunching(_ notification: Notification) {
-    do {
-      self.zoomManager = try ZoomManager(
-        modifierKey: Configuration.modifierKey,
-        zoomSensitivity: Configuration.zoomSensitivity
-      )
-    } catch {
-      Log.error(error.localizedDescription)
-      exit(EXIT_FAILURE)
-    }
-  }
-
-  func applicationWillTerminate(_ notification: Notification) {
-    self.zoomManager = nil
-  }
-
-  func handleIPCCommand(_ ipcCommand: IPCCommand) {
-    switch ipcCommand {
-    case .printLog: zoomManager?.logDiagnosticReport()
-    case .quit: NSApplication.shared.terminate(nil)
-    }
-  }
-}
-
-private enum IPCCommand: String, AgentIPCCommand {
-  case printLog = "print-log"
-  case quit
-}
-
 @main
 enum ScrollToZoom {
   static func main() {
     Agent.run(subsystem: Configuration.subsystem, activationPolicy: .prohibited) {
-      AppDelegate()
+      return try ZoomManager(modifierFlags: Configuration.modifierFlags, zoomSensitivity: Configuration.zoomSensitivity)
     }
   }
 }

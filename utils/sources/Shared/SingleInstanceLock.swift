@@ -3,7 +3,7 @@
 import Foundation
 import System
 
-final class SingleInstanceLock {
+struct SingleInstanceLock: ~Copyable {
   enum Error: Swift.Error, LocalizedError {
     case instanceAlreadyRunning
     case failedToAcquireLock(underlyingError: Errno)
@@ -17,6 +17,12 @@ final class SingleInstanceLock {
   }
 
   private let lockFileDescriptor: FileDescriptor
+
+  init(subsystem: String) throws {
+    try self.init(
+      path: FilePath(URL.temporaryDirectory.appending(path: "\(subsystem).lock").path(percentEncoded: false))
+    )
+  }
 
   init(path: FilePath) throws {
     do {

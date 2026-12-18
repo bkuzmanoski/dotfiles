@@ -1,4 +1,5 @@
-// Shared: Agent CGError DisplaySpaces Log NSRunningApplication NSScreen NSStatusItem SkyLightFramework WindowInfo
+// Shared: Agent CGError DisplaySpaces Log NotificationCenter NSRunningApplication NSScreen NSStatusItem
+// Shared: SkyLightFramework WindowInfo
 
 import SwiftUI
 import Synchronization
@@ -11,10 +12,10 @@ private enum Configuration {
 private struct Space: Identifiable, Equatable {
   let id: SpaceID
   var isCurrent: Bool
-  var trackedApps: [TrackedApp]
+  var trackedApplications: [TrackedApplication]
 }
 
-private struct TrackedApp: Identifiable, Equatable {
+private struct TrackedApplication: Identifiable, Equatable {
   let processIdentifier: pid_t
   let name: String
   let icon: NSImage
@@ -35,7 +36,7 @@ private struct TrackedApp: Identifiable, Equatable {
     self.icon = runningApplication.icon ?? NSWorkspace.shared.icon(for: .applicationBundle)
   }
 
-  static func == (lhs: TrackedApp, rhs: TrackedApp) -> Bool {
+  static func == (lhs: TrackedApplication, rhs: TrackedApplication) -> Bool {
     return lhs.id == rhs.id
   }
 }
@@ -66,53 +67,31 @@ private enum SpaceMonitor {
     case windowRemoved(windowID: CGWindowID, spaceID: SpaceID)
   }
 
-  @MainActor
-  final class Subscription {
-    private struct Registration {
-      let token: Int
-      let eventTypes: [SLSEventType]
-      let continuation: AsyncStream<Event>.Continuation
-      let skyLightFramework: SkyLightFramework
-    }
-
+  struct Subscription: ~Copyable {
     let events: AsyncStream<Event>
 
-    private var registration: Registration?
+    private let token: Int
+    private let skyLightFramework: SkyLightFramework
 
-    fileprivate init(
-      events: AsyncStream<Event>,
-      token: Int,
-      eventTypes: [SLSEventType],
-      continuation: AsyncStream<Event>.Continuation,
-      skyLightFramework: SkyLightFramework
-    ) {
+    fileprivate init(events: AsyncStream<Event>, token: Int, skyLightFramework: SkyLightFramework) {
       self.events = events
-      self.registration = Registration(
-        token: token,
-        eventTypes: eventTypes,
-        continuation: continuation,
-        skyLightFramework: skyLightFramework
-      )
+      self.token = token
+      self.skyLightFramework = skyLightFramework
     }
 
-    isolated deinit {
-      invalidate()
-    }
+    deinit {
+      let continuation = continuationRegistry.withLock { $0.continuations.removeValue(forKey: token) }
 
-    func invalidate() {
-      guard let registration else {
-        return
-      }
-
-      self.registration = nil
-
-      continuationRegistry.withLock { $0.continuations[registration.token] = nil }
       unregisterNotifyProc(
-        for: registration.eventTypes,
-        context: UnsafeMutableRawPointer(bitPattern: registration.token),
-        using: registration.skyLightFramework
+        for: eventTypes,
+        context: UnsafeMutableRawPointer(bitPattern: token),
+        using: skyLightFramework
       )
-      registration.continuation.finish()
+      continuation?.finish()
+    }
+
+    consuming func invalidate() {
+      _ = consume self
     }
   }
 
@@ -157,29 +136,23 @@ private enum SpaceMonitor {
 
       return token
     }
-    let contextPointer = UnsafeMutableRawPointer(bitPattern: token)
+    let context = UnsafeMutableRawPointer(bitPattern: token)
 
     var registeredEventTypes: [SLSEventType] = []
 
     for eventType in eventTypes {
-      let result = skyLightFramework.registerNotifyProc(notifyProc, for: eventType, context: contextPointer)
+      let registrationError = skyLightFramework.registerNotifyProc(notifyProc, for: eventType, context: context)
 
-      guard result == .success else {
+      guard registrationError == .success else {
         continuationRegistry.withLock { $0.continuations[token] = nil }
-        unregisterNotifyProc(for: registeredEventTypes, context: contextPointer, using: skyLightFramework)
-        throw .failedToRegisterForNotifications(eventType: eventType, underlyingError: result)
+        unregisterNotifyProc(for: registeredEventTypes, context: context, using: skyLightFramework)
+        throw .failedToRegisterForNotifications(eventType: eventType, underlyingError: registrationError)
       }
 
       registeredEventTypes.append(eventType)
     }
 
-    return Subscription(
-      events: stream,
-      token: token,
-      eventTypes: registeredEventTypes,
-      continuation: continuation,
-      skyLightFramework: skyLightFramework
-    )
+    return Subscription(events: stream, token: token, skyLightFramework: skyLightFramework)
   }
 
   private static func unregisterNotifyProc(
@@ -233,15 +206,25 @@ private enum SpaceMonitor {
 @MainActor
 @Observable
 private final class SpaceIndicatorModel {
-  private enum State {
-    case active(observationTasks: [Task<Void, Never>], spaceMonitorSubscription: SpaceMonitor.Subscription)
-    case invalidated
+  private struct ActiveState: ~Copyable {
+    let observationTasks: [Task<Void, Never>]
+    let spaceMonitorSubscription: SpaceMonitor.Subscription
+
+    deinit {
+      for task in observationTasks {
+        task.cancel()
+      }
+    }
+
+    consuming func invalidate() {
+      _ = consume self
+    }
   }
 
   private(set) var mainScreenDisplayIdentifier = NSScreen.main?.displayIdentifier
   private(set) var displaySpaces: [DisplayIdentifier: DisplaySpaces] = [:]
   private(set) var spaceTrackedWindows: [SpaceID: Set<TrackedWindow>] = [:]
-  private(set) var trackedApps: [pid_t: TrackedApp] = [:]
+  private(set) var trackedApplications: [pid_t: TrackedApplication] = [:]
   private(set) var isRefreshPending = true
 
   var mainScreenSpaces: [Space] {
@@ -255,29 +238,24 @@ private final class SpaceIndicatorModel {
     return mainScreenDisplaySpaces.spaceIDs.map { spaceID in
       let isCurrent = spaceID == mainScreenDisplaySpaces.currentSpaceID
       let trackedWindowsOnSpace = spaceTrackedWindows[spaceID] ?? []
-      let trackedAppsOnSpace =
+      let trackedApplicationsOnSpace =
         Set(trackedWindowsOnSpace.map(\.processIdentifier))
-        .compactMap { trackedApps[$0] }
+        .compactMap { trackedApplications[$0] }
         .sorted { $0.name.lexicographicallyPrecedes($1.name) }
 
-      return Space(id: spaceID, isCurrent: isCurrent, trackedApps: trackedAppsOnSpace)
+      return Space(id: spaceID, isCurrent: isCurrent, trackedApplications: trackedApplicationsOnSpace)
     }
   }
 
   private let skyLightFramework: SkyLightFramework
-  @ObservationIgnored private var state: State = .invalidated
+  @ObservationIgnored private var activeState: ActiveState?
   @ObservationIgnored private var refreshTask: Task<Void, Never>?
 
-  init(spaceMonitorSubscription: SpaceMonitor.Subscription, skyLightFramework: SkyLightFramework) {
+  init(spaceMonitorSubscription: consuming SpaceMonitor.Subscription, skyLightFramework: SkyLightFramework) {
     self.skyLightFramework = skyLightFramework
 
-    let spaceEvents = spaceMonitorSubscription.events
-
-    // Use separate `@MainActor` tasks instead of `withDiscardingTaskGroup` as nonisolated `group.addTask` bounces every
-    // event through the cooperative pool. `group.addTask { @MainActor [weak self] in }` hits a Swift 6.4 `-O -wmo`
-    // region-based isolation compiler bug.
     let observationTasks = [
-      Task { [weak self] in
+      Task { [weak self, spaceEvents = spaceMonitorSubscription.events] in
         for await event in spaceEvents {
           guard let self else {
             break
@@ -286,28 +264,26 @@ private final class SpaceIndicatorModel {
           handleSpaceEvent(event)
         }
       },
-      Task { [weak self] in
-        for await notification in NSWorkspace.shared.notificationCenter.notifications(
-          named: NSWorkspace.didTerminateApplicationNotification
-        ) {
-          guard let self else {
-            break
-          }
-
-          guard
-            let processIdentifier =
-              (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?
-              .processIdentifier
-          else {
-            continue
-          }
-
-          handleAppTerminated(processIdentifier: processIdentifier)
+      NSWorkspace.shared.notificationCenter.observe(
+        NSWorkspace.didTerminateApplicationNotification,
+        for: self
+      ) { spaceIndicatorModel, notification in
+        guard
+          let processIdentifier =
+            (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?
+            .processIdentifier
+        else {
+          return
         }
+
+        spaceIndicatorModel.handleApplicationTerminated(processIdentifier: processIdentifier)
       }
     ]
 
-    self.state = .active(observationTasks: observationTasks, spaceMonitorSubscription: spaceMonitorSubscription)
+    self.activeState = ActiveState(
+      observationTasks: observationTasks,
+      spaceMonitorSubscription: spaceMonitorSubscription
+    )
 
     scheduleRefresh()
   }
@@ -317,30 +293,23 @@ private final class SpaceIndicatorModel {
   }
 
   func invalidate() {
-    guard case .active(let observationTasks, let spaceMonitorSubscription) = state else {
+    guard let activeState = activeState.take() else {
       return
     }
 
-    self.state = .invalidated
-
-    spaceMonitorSubscription.invalidate()
-
-    for task in observationTasks {
-      task.cancel()
-    }
-
+    activeState.invalidate()
     refreshTask?.cancel()
 
     self.refreshTask = nil
   }
 
-  func diagnosticReport() -> [String] {
-    let liveDisplaySpaces = displaySpacesByIdentifier()
+  func diagnosticLines() -> [String] {
+    let liveDisplaySpaces = displaySpacesByDisplayIdentifier()
     let liveWindowIDs = Set((windowsInfo() ?? []).map(\.id))
 
     var lines = [
       "Tracked windows: \(spaceTrackedWindows.values.reduce(0) { $0 + $1.count })",
-      "Tracked apps: \(trackedApps.count)",
+      "Tracked applications: \(trackedApplications.count)",
       "Refresh pending: \(isRefreshPending)"
     ]
 
@@ -357,53 +326,55 @@ private final class SpaceIndicatorModel {
 
       for spaceID in cachedSpaceIDs {
         let trackedWindows = spaceTrackedWindows[spaceID] ?? []
-        let trackedAppNames = Set(trackedWindows.map(\.processIdentifier)).compactMap { trackedApps[$0]?.name }.sorted()
+        let trackedApplicationNames = Set(trackedWindows.map(\.processIdentifier))
+          .compactMap { trackedApplications[$0]?.name }
+          .sorted()
 
         lines.append(
-          "  Space \(spaceID): \(trackedWindows.count) window(s)\(trackedAppNames.isEmpty ? "" : " (\(trackedAppNames.joined(separator: ", ")))")"
+          "  Space \(spaceID): \(trackedWindows.count) window(s)\(trackedApplicationNames.isEmpty ? "" : " (\(trackedApplicationNames.joined(separator: ", ")))")"
         )
       }
     }
 
-    let staleWindowsInfo =
+    let staleWindowDescriptionsBySpaceID =
       spaceTrackedWindows
       .mapValues { trackedWindows in
         trackedWindows.filter { !liveWindowIDs.contains($0.id) }
           .map {
-            "\($0.id) (\(trackedApps[$0.processIdentifier]?.name ?? String($0.processIdentifier)))"
+            "\($0.id) (\(trackedApplications[$0.processIdentifier]?.name ?? String($0.processIdentifier)))"
           }
       }
 
-    lines.append("Stale windows: \(staleWindowsInfo.values.reduce(0) { $0 + $1.count })")
+    lines.append("Stale windows: \(staleWindowDescriptionsBySpaceID.values.reduce(0) { $0 + $1.count })")
 
-    for spaceID in staleWindowsInfo.keys.sorted(by: <) {
-      if let windows = staleWindowsInfo[spaceID], !windows.isEmpty {
-        lines.append("  Space \(spaceID): \(windows.count) window(s)")
+    for spaceID in staleWindowDescriptionsBySpaceID.keys.sorted(by: <) {
+      if let staleWindowDescriptions = staleWindowDescriptionsBySpaceID[spaceID], !staleWindowDescriptions.isEmpty {
+        lines.append("  Space \(spaceID): \(staleWindowDescriptions.count) window(s)")
 
-        for window in windows {
-          lines.append("   \(window)")
+        for staleWindowDescription in staleWindowDescriptions {
+          lines.append("   \(staleWindowDescription)")
         }
       }
     }
 
     let trackedProcessIdentifiers = Set(spaceTrackedWindows.values.flatMap { $0 }.map(\.processIdentifier))
-    let orphanedAppsInfo =
-      trackedApps
+    let orphanedApplicationDescriptions =
+      trackedApplications
       .filter { !trackedProcessIdentifiers.contains($0.key) }
       .map { "\($0.value.name) (PID: \($0.key))" }
       .sorted()
 
-    lines.append("Orphaned apps: \(orphanedAppsInfo.count)")
+    lines.append("Orphaned applications: \(orphanedApplicationDescriptions.count)")
 
-    for orphanedAppInfo in orphanedAppsInfo {
-      lines.append("  \(orphanedAppInfo)")
+    for orphanedApplicationDescription in orphanedApplicationDescriptions {
+      lines.append("  \(orphanedApplicationDescription)")
     }
 
     return lines
   }
 
   private func handleSpaceEvent(_ event: SpaceMonitor.Event) {
-    guard case .active = state else {
+    guard activeState != nil else {
       return
     }
 
@@ -416,12 +387,12 @@ private final class SpaceIndicatorModel {
     }
   }
 
-  private func handleAppTerminated(processIdentifier: pid_t) {
-    guard case .active = state, trackedApps[processIdentifier] != nil else {
+  private func handleApplicationTerminated(processIdentifier: pid_t) {
+    guard activeState != nil, trackedApplications[processIdentifier] != nil else {
       return
     }
 
-    self.trackedApps.removeValue(forKey: processIdentifier)
+    self.trackedApplications.removeValue(forKey: processIdentifier)
 
     for (trackedSpaceID, trackedWindows) in spaceTrackedWindows {
       let remainingTrackedWindows = trackedWindows.filter { $0.processIdentifier != processIdentifier }
@@ -434,7 +405,7 @@ private final class SpaceIndicatorModel {
     }
   }
 
-  private func displaySpacesByIdentifier() -> [DisplayIdentifier: DisplaySpaces] {
+  private func displaySpacesByDisplayIdentifier() -> [DisplayIdentifier: DisplaySpaces] {
     return Dictionary(
       skyLightFramework.displaySpaces().map { ($0.displayIdentifier, $0) },
       uniquingKeysWith: { first, _ in first }
@@ -465,7 +436,7 @@ private final class SpaceIndicatorModel {
   }
 
   private func refreshSpaces() {
-    let displaySpaces = displaySpacesByIdentifier()
+    let displaySpaces = displaySpacesByDisplayIdentifier()
 
     guard !displaySpaces.isEmpty else {
       return
@@ -487,7 +458,7 @@ private final class SpaceIndicatorModel {
   }
 
   private func scheduleRefresh() {
-    guard case .active = state else {
+    guard activeState != nil else {
       return
     }
 
@@ -564,12 +535,12 @@ private final class SpaceIndicatorModel {
   }
 
   private func trackWindow(_ trackedWindow: TrackedWindow) {
-    if trackedApps[trackedWindow.processIdentifier] == nil {
-      guard let trackedApp = TrackedApp(processIdentifier: trackedWindow.processIdentifier) else {
+    if trackedApplications[trackedWindow.processIdentifier] == nil {
+      guard let trackedApplication = TrackedApplication(processIdentifier: trackedWindow.processIdentifier) else {
         return
       }
 
-      self.trackedApps[trackedApp.id] = trackedApp
+      self.trackedApplications[trackedApplication.id] = trackedApplication
     }
 
     self.spaceTrackedWindows[trackedWindow.spaceID, default: []].insert(trackedWindow)
@@ -601,10 +572,10 @@ private struct SpaceIndicatorView: View {
             .foregroundStyle(Color(.labelColor))
             .frame(width: 8)
 
-          if !space.trackedApps.isEmpty {
+          if !space.trackedApplications.isEmpty {
             HStack(spacing: -4) {
-              ForEach(space.trackedApps) { trackedApp in
-                Image(nsImage: trackedApp.icon)
+              ForEach(space.trackedApplications) { trackedApplication in
+                Image(nsImage: trackedApplication.icon)
                   .resizable()
                   .scaleEffect(IconMetrics.paddingCropScale)
                   .frame(width: IconMetrics.size, height: IconMetrics.size)
@@ -648,11 +619,10 @@ private final class PassthroughHostingView<Content: View>: NSHostingView<Content
 }
 
 @MainActor
-private final class StatusItemManager {
+private final class StatusItemManager: AgentController {
   private static let missionControlBundleIdentifier = "com.apple.exposelauncher"
   private static let autosaveName = "SpaceIndicator"
 
-  private let startDate = Date.now
   private let spaceIndicatorModel: SpaceIndicatorModel
   private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
   // Lazy so the `onWidthChange` callback can capture `[weak self]`; initialized on first access by `addSubview(_:)` in
@@ -677,19 +647,26 @@ private final class StatusItemManager {
     statusItem.button?.addSubview(hostingView)
   }
 
-  func logDiagnosticReport() {
-    Log.info(
-      """
-      Diagnostic report:
-        Started: \(startDate.formatted(.dateTime))
-        Status item visible: \(statusItem.isVisible)
-        Last reported width: \(lastReportedWidth)
-      \(spaceIndicatorModel.diagnosticReport().map { "  \($0)" }.joined(separator: "\n"))
-      """
-    )
+  func handleCommand(_ command: ToggleAgentCommand) {
+    switch command {
+    case .toggle: toggleVisibility()
+    }
   }
 
-  func toggleVisibility() {
+  func invalidate() {
+    // Tear down synchronously before exit as SwiftUI's hosting view can retain the model past `= nil` and defer
+    // `deinit`, skipping SkyLight callback unregistration.
+    spaceIndicatorModel.invalidate()
+  }
+
+  func diagnosticLines() -> [String] {
+    return [
+      "Status item visible: \(statusItem.isVisible)",
+      "Last reported width: \(lastReportedWidth)"
+    ] + spaceIndicatorModel.diagnosticLines()
+  }
+
+  private func toggleVisibility() {
     statusItem.isVisiblePreservingPosition.toggle()
   }
 
@@ -718,7 +695,7 @@ private final class StatusItemManager {
       return
     }
 
-    let newSize = NSSize(width: width, height: 22)
+    let newSize = CGSize(width: width, height: 22)
 
     hostingView.setFrameSize(newSize)
     statusItemButton.setFrameSize(newSize)
@@ -727,57 +704,17 @@ private final class StatusItemManager {
   }
 }
 
-@MainActor
-private final class AppDelegate: NSObject, AgentDelegate {
-  private var spaceIndicatorModel: SpaceIndicatorModel?
-  private var statusItemManager: StatusItemManager?
-
-  func applicationDidFinishLaunching(_ notification: Notification) {
-    do {
+@main
+enum SpaceIndicator {
+  static func main() {
+    Agent.run(subsystem: Configuration.subsystem, activationPolicy: .accessory) {
       let skyLightFramework = try SkyLightFramework()
       let spaceIndicatorModel = SpaceIndicatorModel(
         spaceMonitorSubscription: try SpaceMonitor.subscribe(using: skyLightFramework),
         skyLightFramework: skyLightFramework
       )
-      let statusItemManager = StatusItemManager(spaceIndicatorModel: spaceIndicatorModel)
 
-      self.spaceIndicatorModel = spaceIndicatorModel
-      self.statusItemManager = statusItemManager
-    } catch {
-      Log.error(error.localizedDescription)
-      exit(EXIT_FAILURE)
-    }
-  }
-
-  func applicationWillTerminate(_ notification: Notification) {
-    // Tear down synchronously before exit as SwiftUI's hosting view can retain the model past `= nil` and defer
-    // `deinit`, skipping SkyLight callback unregistration.
-    spaceIndicatorModel?.invalidate()
-
-    self.statusItemManager = nil
-    self.spaceIndicatorModel = nil
-  }
-
-  func handleIPCCommand(_ ipcCommand: IPCCommand) {
-    switch ipcCommand {
-    case .toggle: statusItemManager?.toggleVisibility()
-    case .printLog: statusItemManager?.logDiagnosticReport()
-    case .quit: NSApplication.shared.terminate(nil)
-    }
-  }
-}
-
-private enum IPCCommand: String, AgentIPCCommand {
-  case toggle
-  case printLog = "print-log"
-  case quit
-}
-
-@main
-enum SpaceIndicator {
-  static func main() {
-    Agent.run(subsystem: Configuration.subsystem, activationPolicy: .accessory) {
-      AppDelegate()
+      return StatusItemManager(spaceIndicatorModel: spaceIndicatorModel)
     }
   }
 }

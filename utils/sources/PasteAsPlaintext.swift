@@ -16,33 +16,33 @@ enum PasteAsPlaintext {
     }
 
     guard
-      let pasteKeyDown = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
-      let pasteKeyUp = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false)
+      let pasteKeyDownEvent = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
+      let pasteKeyUpEvent = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false)
     else {
       Log.error("Failed to create CGEvent for paste action.")
       exit(EXIT_FAILURE)
     }
 
-    pasteKeyDown.flags = .maskCommand
-    pasteKeyUp.flags = .maskCommand
+    pasteKeyDownEvent.flags = .maskCommand
+    pasteKeyUpEvent.flags = .maskCommand
 
-    let preservedItems = pasteboardItems.map { item -> NSPasteboardItem in
-      let preservedItem = NSPasteboardItem()
+    let preservedPasteboardItems = pasteboardItems.map { pasteboardItem -> NSPasteboardItem in
+      let preservedPasteboardItem = NSPasteboardItem()
 
-      for itemType in item.types {
-        if let data = item.data(forType: itemType) {
-          preservedItem.setData(data, forType: itemType)
+      for pasteboardType in pasteboardItem.types {
+        if let pasteboardData = pasteboardItem.data(forType: pasteboardType) {
+          preservedPasteboardItem.setData(pasteboardData, forType: pasteboardType)
         }
       }
 
-      return preservedItem
+      return preservedPasteboardItem
     }
 
     pasteboard.clearContents()
     pasteboard.setString(plaintext, forType: .string)
 
-    pasteKeyDown.post(tap: .cghidEventTap)
-    pasteKeyUp.post(tap: .cghidEventTap)
+    pasteKeyDownEvent.post(tap: .cghidEventTap)
+    pasteKeyUpEvent.post(tap: .cghidEventTap)
 
     let isPermissionGranted = Permission.systemAndAppProtectionOverride.isGranted
 
@@ -51,7 +51,7 @@ enum PasteAsPlaintext {
     }
 
     pasteboard.clearContents()
-    pasteboard.writeObjects(preservedItems)
+    pasteboard.writeObjects(preservedPasteboardItems)
 
     guard isPermissionGranted else {
       Log.error(Permission.NotGrantedError(permission: .systemAndAppProtectionOverride).localizedDescription)

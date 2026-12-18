@@ -6,7 +6,7 @@ enum Permission {
   case screenAndSystemAudioRecording
   case systemAndAppProtectionOverride
 
-  struct NotGrantedError: Swift.Error, LocalizedError {
+  struct NotGrantedError: Error, LocalizedError {
     let permission: Permission
 
     var errorDescription: String? {
@@ -42,8 +42,8 @@ enum Permission {
 
   var diagnosticLine: String { "\(name) permission: \(isGranted ? "Granted" : "Not granted")" }
 
-  func ensureGranted() throws {
-    guard isGranted else {
+  func ensureGranted() throws(NotGrantedError) {
+    if !isGranted {
       throw NotGrantedError(permission: self)
     }
   }

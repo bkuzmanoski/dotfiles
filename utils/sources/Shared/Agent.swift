@@ -1,40 +1,143 @@
-// Shared: FileDescriptor Log ProcessSignals SingleInstanceLock
+// Shared: DistributedIPC FileDescriptor Log ProcessSignals SingleInstanceLock
 
 import AppKit
 import System
 
-protocol AgentIPCCommand: RawRepresentable<String>, CaseIterable, Equatable, Sendable {
-  static var printLog: Self { get }
-  static var quit: Self { get }
+protocol AgentCommand: RawRepresentable<String>, CaseIterable, Equatable, Sendable {}
+
+enum NoAgentCommand: AgentCommand {
+  var rawValue: String {
+    switch self {}
+  }
+
+  init?(rawValue: String) {
+    return nil
+  }
+}
+
+enum ToggleAgentCommand: String, AgentCommand {
+  case toggle
 }
 
 @MainActor
-protocol AgentDelegate: NSApplicationDelegate, Sendable {
-  associatedtype IPCCommand: AgentIPCCommand
+protocol AgentController: AnyObject {
+  associatedtype Command: AgentCommand = NoAgentCommand
 
-  func handleIPCCommand(_ ipcCommand: IPCCommand)
+  func handleCommand(_ command: Command)
+  func invalidate()
+  func diagnosticLines() -> [String]
+}
+
+extension AgentController {
+  func invalidate() {}
+}
+
+extension AgentController where Command == NoAgentCommand {
+  func handleCommand(_ command: NoAgentCommand) {}
 }
 
 @MainActor
 enum Agent {
-  private static let notificationUserInfoKey = "command"
+  private enum IPCCommand<Command: AgentCommand>: Equatable {
+    case custom(Command)
+    case printLog
+    case quit
 
-  static func run<Delegate: AgentDelegate>(
+    static var allRawValues: [String] { Command.allCases.map(\.rawValue) + ["print-log", "quit"] }
+
+    var rawValue: String {
+      switch self {
+      case .custom(let command): command.rawValue
+      case .printLog: "print-log"
+      case .quit: "quit"
+      }
+    }
+
+    init?(rawValue: String) {
+      let normalized = rawValue.lowercased()
+
+      switch normalized {
+      case "print-log":
+        self = .printLog
+
+      case "quit":
+        self = .quit
+
+      default:
+        guard let command = Command(rawValue: normalized) else {
+          return nil
+        }
+
+        self = .custom(command)
+      }
+    }
+  }
+
+  @MainActor
+  private final class AppDelegate<Controller: AgentController>: NSObject, NSApplicationDelegate {
+    private let startDate = Date.now
+    private let makeController: @MainActor () throws -> Controller
+    private var controller: Controller?
+
+    init(makeController: @escaping @MainActor () throws -> Controller) {
+      self.makeController = makeController
+      super.init()
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+      do {
+        self.controller = try makeController()
+      } catch {
+        Log.error(error.localizedDescription)
+        exit(EXIT_FAILURE)
+      }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+      controller?.invalidate()
+      self.controller = nil
+    }
+
+    func handleIPCCommand(_ ipcCommand: IPCCommand<Controller.Command>) {
+      switch ipcCommand {
+      case .custom(let command):
+        controller?.handleCommand(command)
+
+      case .printLog:
+        guard let controller else {
+          return
+        }
+
+        let lines =
+          [
+            "Diagnostic report:",
+            "  Started: \(startDate.formatted(.dateTime))"
+          ] + controller.diagnosticLines().map { "  \($0)" }
+
+        Log.info(lines.joined(separator: "\n"))
+
+      case .quit:
+        NSApplication.shared.terminate(nil)
+      }
+    }
+  }
+
+  static func run<Controller: AgentController>(
     subsystem: String,
     activationPolicy: NSApplication.ActivationPolicy,
-    makeDelegate: () -> Delegate
+    makeController: @escaping @MainActor () throws -> Controller
   ) -> Never {
     // Validate arguments before taking the lock so a malformed command doesn't launch a new instance.
-    let ipcCommand = parseIPCCommand(Delegate.IPCCommand.self)
+    let ipcCommand = parseIPCCommand(Controller.Command.self)
 
     let singleInstanceLock: SingleInstanceLock
 
     do {
-      singleInstanceLock = try SingleInstanceLock(path: temporaryFilePath(subsystem: subsystem, pathExtension: "lock"))
+      singleInstanceLock = try SingleInstanceLock(subsystem: subsystem)
 
     } catch SingleInstanceLock.Error.instanceAlreadyRunning {
       guard let ipcCommand else {
-        FileDescriptor.standardError.writeLine("Already running.\n\n\(usageDescription(for: Delegate.IPCCommand.self))")
+        FileDescriptor.standardError.writeLine("Already running.\n\n\(usageDescription(for: Controller.Command.self))")
         exit(EX_USAGE)
       }
 
@@ -60,13 +163,13 @@ enum Agent {
 
     if isatty(FileDescriptor.standardOutput.rawValue) == 0 {
       do {
-        try Log.redirectOutput(to: temporaryFilePath(subsystem: subsystem, pathExtension: "log"))
+        try Log.redirectOutput(to: logFilePath(subsystem: subsystem))
       } catch {
         Log.error("Failed to redirect output: \(error.localizedDescription)")
       }
     }
 
-    let delegate = makeDelegate()
+    let delegate = AppDelegate(makeController: makeController)
     let application = NSApplication.shared
     application.delegate = delegate
     application.setActivationPolicy(activationPolicy)
@@ -84,14 +187,20 @@ enum Agent {
           await observeProcessSignals()
         }
 
-        Task.immediate {
-          await observeIPCCommands(for: delegate, subsystem: subsystem)
+        DistributedIPC.observe(subsystem: subsystem) { rawCommand in
+          guard let ipcCommand = IPCCommand<Controller.Command>(rawValue: rawCommand) else {
+            return
+          }
+
+          delegate.handleIPCCommand(ipcCommand)
         }
       }
     }
 
-    withExtendedLifetime((singleInstanceLock, delegate)) {
-      application.run()
+    withExtendedLifetime(singleInstanceLock) {
+      withExtendedLifetime(delegate) {
+        application.run()
+      }
     }
 
     exit(EXIT_SUCCESS)
@@ -103,23 +212,7 @@ enum Agent {
     }
   }
 
-  private static func observeIPCCommands<Delegate: AgentDelegate>(for delegate: Delegate, subsystem: String) async {
-    for await notification in DistributedNotificationCenter.default().notifications(
-      named: notificationName(subsystem: subsystem)
-    ) {
-      guard
-        let userInfo = notification.userInfo,
-        let ipcCommandRawValue = userInfo[notificationUserInfoKey] as? String,
-        let ipcCommand = Delegate.IPCCommand(rawValue: ipcCommandRawValue.lowercased())
-      else {
-        continue
-      }
-
-      delegate.handleIPCCommand(ipcCommand)
-    }
-  }
-
-  private static func parseIPCCommand<IPCCommand: AgentIPCCommand>(_ ipcCommandType: IPCCommand.Type) -> IPCCommand? {
+  private static func parseIPCCommand<Command: AgentCommand>(_ commandType: Command.Type) -> IPCCommand<Command>? {
     let arguments = CommandLine.arguments.dropFirst()
 
     guard let argument = arguments.first else {
@@ -127,28 +220,23 @@ enum Agent {
     }
 
     guard arguments.dropFirst().isEmpty else {
-      FileDescriptor.standardError.writeLine("Too many arguments.\n\n\(usageDescription(for: ipcCommandType))")
+      FileDescriptor.standardError.writeLine("Too many arguments.\n\n\(usageDescription(for: commandType))")
       exit(EX_USAGE)
     }
 
-    guard let ipcCommand = IPCCommand(rawValue: argument.lowercased()) else {
-      FileDescriptor.standardError.writeLine("Unknown command.\n\n\(usageDescription(for: ipcCommandType))")
+    guard let ipcCommand = IPCCommand<Command>(rawValue: argument) else {
+      FileDescriptor.standardError.writeLine("Unknown command.\n\n\(usageDescription(for: commandType))")
       exit(EX_USAGE)
     }
 
     return ipcCommand
   }
 
-  private static func sendIPCCommand<IPCCommand: AgentIPCCommand>(
-    _ ipcCommand: IPCCommand,
+  private static func sendIPCCommand<Command: AgentCommand>(
+    _ ipcCommand: IPCCommand<Command>,
     subsystem: String
   ) -> Never {
-    DistributedNotificationCenter.default().postNotificationName(
-      notificationName(subsystem: subsystem),
-      object: nil,
-      userInfo: [notificationUserInfoKey: ipcCommand.rawValue],
-      deliverImmediately: true
-    )
+    DistributedIPC.send(ipcCommand.rawValue, subsystem: subsystem)
 
     if ipcCommand == .printLog {
       Thread.sleep(forTimeInterval: 0.2)
@@ -159,7 +247,7 @@ enum Agent {
   }
 
   private static func printLogFile(subsystem: String, isRunning: Bool) -> Never {
-    let logFilePath = temporaryFilePath(subsystem: subsystem, pathExtension: "log")
+    let logFilePath = logFilePath(subsystem: subsystem)
 
     guard FileManager.default.fileExists(atPath: logFilePath.string) else {
       FileDescriptor.standardError.writeLine("Log file does not exist.")
@@ -188,16 +276,12 @@ enum Agent {
     exit(EXIT_SUCCESS)
   }
 
-  private static func usageDescription<IPCCommand: AgentIPCCommand>(for ipcCommandType: IPCCommand.Type) -> String {
-    let ipcCommandNames = ipcCommandType.allCases.map(\.rawValue).joined(separator: "|")
+  private static func usageDescription<Command: AgentCommand>(for commandType: Command.Type) -> String {
+    let ipcCommandNames = IPCCommand<Command>.allRawValues.joined(separator: "|")
     return "Usage: \(ProcessInfo.processInfo.processName) [\(ipcCommandNames)]"
   }
 
-  private static func notificationName(subsystem: String) -> Notification.Name {
-    return Notification.Name("\(subsystem).IPCCommand")
-  }
-
-  private static func temporaryFilePath(subsystem: String, pathExtension: String) -> FilePath {
-    return FilePath(URL.temporaryDirectory.appending(path: "\(subsystem).\(pathExtension)").path(percentEncoded: false))
+  private static func logFilePath(subsystem: String) -> FilePath {
+    return FilePath(URL.temporaryDirectory.appending(path: "\(subsystem).log").path(percentEncoded: false))
   }
 }

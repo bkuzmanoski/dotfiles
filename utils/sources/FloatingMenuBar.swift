@@ -12,7 +12,7 @@ private enum Configuration {
 }
 
 @MainActor
-private final class AppMenu {
+private final class ApplicationMenu {
   enum Error: Swift.Error, LocalizedError {
     case failedToRetrieveMenuBarElement(application: NSRunningApplication, underlyingError: any Swift.Error)
     case failedToBuildMenu(application: NSRunningApplication, underlyingError: any Swift.Error)
@@ -28,7 +28,7 @@ private final class AppMenu {
     }
   }
 
-  private struct MenuItemData {
+  private struct MenuItemAttributes {
     let title: String
     let isEnabled: Bool
     let commandCharacter: String?
@@ -37,7 +37,7 @@ private final class AppMenu {
     let children: [AXUIElement]?
   }
 
-  private static let appMenuFont = NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)
+  private static let mainApplicationMenuItemFont = NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)
 
   static func popUp(at location: NSPoint, minimumWidth: CGFloat? = nil) throws {
     try Permission.systemAndAppProtectionOverride.ensureGranted()
@@ -57,26 +57,26 @@ private final class AppMenu {
     do {
       guard
         let menuBarElement,
-        let appMenu = try buildMenu(
+        let applicationMenu = try buildMenu(
           from: menuBarElement,
-          skipFirstChild: true,
+          shouldSkipFirstChild: true,
           submenuImageTopLevelTitles: Configuration.submenuImageTopLevelTitles[
             application.bundleIdentifier ?? "",
             default: []
           ],
-          showsSubmenuImages: false,
+          shouldShowSubmenuImages: false,
           minimumWidth: minimumWidth
         ),
-        let mainAppMenuItem = appMenu.items.first
+        let mainApplicationMenuItem = applicationMenu.items.first
       else {
         return
       }
 
-      mainAppMenuItem.attributedTitle = NSAttributedString(
-        string: mainAppMenuItem.title,
-        attributes: [.font: appMenuFont]
+      mainApplicationMenuItem.attributedTitle = NSAttributedString(
+        string: mainApplicationMenuItem.title,
+        attributes: [.font: mainApplicationMenuItemFont]
       )
-      appMenu.popUp(positioning: nil, at: location, in: nil)
+      applicationMenu.popUp(positioning: nil, at: location, in: nil)
     } catch {
       throw Error.failedToBuildMenu(application: application, underlyingError: error)
     }
@@ -84,9 +84,9 @@ private final class AppMenu {
 
   private static func buildMenu(
     from element: AXUIElement,
-    skipFirstChild: Bool = false,
+    shouldSkipFirstChild: Bool = false,
     submenuImageTopLevelTitles: Set<String>,
-    showsSubmenuImages: Bool,
+    shouldShowSubmenuImages: Bool,
     minimumWidth: CGFloat?
   ) throws -> NSMenu? {
     var menuItemElements = try element.children()
@@ -95,7 +95,7 @@ private final class AppMenu {
       return nil
     }
 
-    if skipFirstChild {
+    if shouldSkipFirstChild {
       menuItemElements.removeFirst()
     }
 
@@ -104,13 +104,13 @@ private final class AppMenu {
 
     for menuItemElement in menuItemElements {
       guard
-        let menuItemData = try extractMenuItemData(from: menuItemElement),
+        let menuItemAttributes = try extractMenuItemAttributes(from: menuItemElement),
         let menuItem = try buildMenuItem(
-          from: menuItemData,
+          from: menuItemAttributes,
           element: menuItemElement,
-          previousItem: menuItems.last,
+          previousMenuItem: menuItems.last,
           submenuImageTopLevelTitles: submenuImageTopLevelTitles,
-          showsSubmenuImages: showsSubmenuImages,
+          shouldShowSubmenuImages: shouldShowSubmenuImages,
           minimumWidth: minimumWidth
         )
       else {
@@ -131,9 +131,9 @@ private final class AppMenu {
     return menu
   }
 
-  private static func extractMenuItemData(from element: AXUIElement) throws -> MenuItemData? {
+  private static func extractMenuItemAttributes(from element: AXUIElement) throws -> MenuItemAttributes? {
     guard
-      let axAttributeValues = try element.values(for: [
+      let attributeValues = try element.values(for: [
         .title,
         .role,
         .enabled,
@@ -142,70 +142,72 @@ private final class AppMenu {
         .menuItemCommandModifiers,
         .children
       ]),
-      let title = axAttributeValues[.title] as? String,
-      let role = axAttributeValues[.role] as? String,
+      let title = attributeValues[.title] as? String,
+      let role = attributeValues[.role] as? String,
       role == NSAccessibility.Role.menuBarItem.rawValue || role == NSAccessibility.Role.menuItem.rawValue
     else {
       return nil
     }
 
-    return MenuItemData(
+    return MenuItemAttributes(
       title: title,
-      isEnabled: axAttributeValues[.enabled] as? Bool ?? true,
-      commandCharacter: axAttributeValues[.menuItemCommandCharacter] as? String,
-      commandModifiers: axAttributeValues[.menuItemCommandModifiers] as? UInt32,
-      markCharacter: axAttributeValues[.menuItemMarkCharacter] as? String,
-      children: axAttributeValues[.children] as? [AXUIElement]
+      isEnabled: attributeValues[.enabled] as? Bool ?? true,
+      commandCharacter: attributeValues[.menuItemCommandCharacter] as? String,
+      commandModifiers: attributeValues[.menuItemCommandModifiers] as? UInt32,
+      markCharacter: attributeValues[.menuItemMarkCharacter] as? String,
+      children: attributeValues[.children] as? [AXUIElement]
     )
   }
 
   private static func buildMenuItem(
-    from menuItemData: MenuItemData,
+    from menuItemAttributes: MenuItemAttributes,
     element: AXUIElement,
-    previousItem: NSMenuItem?,
+    previousMenuItem: NSMenuItem?,
     submenuImageTopLevelTitles: Set<String>,
-    showsSubmenuImages: Bool,
+    shouldShowSubmenuImages: Bool,
     minimumWidth: CGFloat?
   ) throws -> NSMenuItem? {
-    if menuItemData.title.isEmpty {
+    if menuItemAttributes.title.isEmpty {
       return NSMenuItem.separator()
     }
 
-    let keyEquivalent = menuItemData.commandCharacter?.lowercased() ?? ""
+    let keyEquivalent = menuItemAttributes.commandCharacter?.lowercased() ?? ""
     let keyEquivalentModifierMask =
       keyEquivalent.isEmpty
       ? []
-      : NSEvent.ModifierFlags(axMenuItemModifiers: AXMenuItemModifiers(rawValue: menuItemData.commandModifiers ?? 0))
+      : NSEvent.ModifierFlags(
+        axMenuItemModifiers: AXMenuItemModifiers(rawValue: menuItemAttributes.commandModifiers ?? 0)
+      )
 
-    if let previousItem,
-      previousItem.title == menuItemData.title,
-      previousItem.keyEquivalent == keyEquivalent,
-      previousItem.keyEquivalentModifierMask == keyEquivalentModifierMask
+    if let previousMenuItem,
+      previousMenuItem.title == menuItemAttributes.title,
+      previousMenuItem.keyEquivalent == keyEquivalent,
+      previousMenuItem.keyEquivalentModifierMask == keyEquivalentModifierMask
     {
       return nil
     }
 
-    let (isAlternate, keyEquivalentModifierMaskOverride) = determineIfAlternate(
-      title: menuItemData.title,
+    let (isAlternate, keyEquivalentModifierMaskOverride) = alternateMenuItemConfiguration(
+      title: menuItemAttributes.title,
       keyEquivalent: keyEquivalent,
       keyEquivalentModifierMask: keyEquivalentModifierMask,
-      previousItem: previousItem
+      previousMenuItem: previousMenuItem
     )
-    let menuItem = NSMenuItem(title: menuItemData.title, action: nil, keyEquivalent: "")
+    let menuItem = NSMenuItem(title: menuItemAttributes.title, action: nil, keyEquivalent: "")
     menuItem.representedObject = element
-    menuItem.isEnabled = menuItemData.isEnabled
+    menuItem.isEnabled = menuItemAttributes.isEnabled
     menuItem.keyEquivalent = keyEquivalent
     menuItem.keyEquivalentModifierMask = keyEquivalentModifierMaskOverride ?? keyEquivalentModifierMask
     menuItem.isAlternate = isAlternate
 
-    switch menuItemData.markCharacter {
+    switch menuItemAttributes.markCharacter {
     case "✓": menuItem.state = .on
     case "-": menuItem.state = .mixed
     default: menuItem.state = .off
     }
 
-    if let submenuElement = menuItemData.children?.first {
-      if showsSubmenuImages {
+    if let submenuElement = menuItemAttributes.children?.first {
+      if shouldShowSubmenuImages {
         menuItem.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
         menuItem.preferredImageVisibility = .visible
       }
@@ -213,7 +215,8 @@ private final class AppMenu {
       menuItem.submenu = try buildMenu(
         from: submenuElement,
         submenuImageTopLevelTitles: submenuImageTopLevelTitles,
-        showsSubmenuImages: showsSubmenuImages || submenuImageTopLevelTitles.contains(menuItemData.title),
+        shouldShowSubmenuImages: shouldShowSubmenuImages
+          || submenuImageTopLevelTitles.contains(menuItemAttributes.title),
         minimumWidth: minimumWidth
       )
     } else {
@@ -224,16 +227,16 @@ private final class AppMenu {
     return menuItem
   }
 
-  private static func determineIfAlternate(
+  private static func alternateMenuItemConfiguration(
     title: String,
     keyEquivalent: String,
     keyEquivalentModifierMask: NSEvent.ModifierFlags,
-    previousItem: NSMenuItem?
+    previousMenuItem: NSMenuItem?
   ) -> (isAlternate: Bool, keyEquivalentModifierMaskOverride: NSEvent.ModifierFlags?) {
     guard
-      keyEquivalent == previousItem?.keyEquivalent,
-      let previousTitle = previousItem?.title,
-      let previousKeyEquivalentModifierMask = previousItem?.keyEquivalentModifierMask
+      keyEquivalent == previousMenuItem?.keyEquivalent,
+      let previousTitle = previousMenuItem?.title,
+      let previousKeyEquivalentModifierMask = previousMenuItem?.keyEquivalentModifierMask
     else {
       return (false, nil)
     }
@@ -268,53 +271,27 @@ private final class AppMenu {
 }
 
 @MainActor
-private final class AppDelegate: NSObject, AgentDelegate {
-  private let startDate = Date.now
-  private var eventTap: EventTap?
+private final class FloatingMenuBarController: AgentController {
+  private let eventTap: EventTap
 
-  func applicationDidFinishLaunching(_ notification: Notification) {
-    AXUIElement.setGlobalMessagingTimeout(seconds: 1.0)
+  init() throws {
+    self.eventTap = try EventTap(location: .cgSessionEventTap, filtering: [.rightMouseDown])
 
-    do {
-      let eventTap = try EventTap(location: .cgSessionEventTap, filtering: [.rightMouseDown])
-      eventTap.eventHandler = { [weak self] event in self?.handleEvent(event) ?? false }
-      eventTap.isEnabled = true
-
-      self.eventTap = eventTap
-    } catch {
-      Log.error(error.localizedDescription)
-      exit(EXIT_FAILURE)
+    eventTap.eventHandler = { event in
+      Self.handleEvent(event)
     }
+    eventTap.isEnabled = true
   }
 
-  func applicationWillTerminate(_ notification: Notification) {
-    self.eventTap = nil
+  func diagnosticLines() -> [String] {
+    return [Permission.systemAndAppProtectionOverride.diagnosticLine] + eventTap.diagnosticLines
   }
 
-  func logDiagnosticReport() {
-    Log.info(
-      """
-      Diagnostic report:
-        Started: \(startDate.formatted(.dateTime))
-        \(Permission.systemAndAppProtectionOverride.diagnosticLine)
-        Event tap active: \(eventTap.map { "\($0.isActive)" } ?? "<none>")
-        Event tap Mach port valid: \(eventTap.map { "\($0.isMachPortValid)" } ?? "<none>")
-      """
-    )
-  }
-
-  func handleIPCCommand(_ ipcCommand: IPCCommand) {
-    switch ipcCommand {
-    case .printLog: logDiagnosticReport()
-    case .quit: NSApplication.shared.terminate(nil)
-    }
-  }
-
-  private func handleEvent(_ event: CGEvent) -> Bool {
+  private static func handleEvent(_ event: CGEvent) -> Bool {
     switch event.type {
     case .rightMouseDown where event.flags.intersection(CGEventFlags.modifierFlagsMask) == Configuration.modifierKey:
       do {
-        try AppMenu.popUp(at: NSEvent.mouseLocation, minimumWidth: Configuration.minimumMenuWidth)
+        try ApplicationMenu.popUp(at: NSEvent.mouseLocation, minimumWidth: Configuration.minimumMenuWidth)
       } catch {
         Log.error(error.localizedDescription)
       }
@@ -327,16 +304,12 @@ private final class AppDelegate: NSObject, AgentDelegate {
   }
 }
 
-private enum IPCCommand: String, AgentIPCCommand {
-  case printLog = "print-log"
-  case quit
-}
-
 @main
 enum FloatingMenuBar {
   static func main() {
     Agent.run(subsystem: Configuration.subsystem, activationPolicy: .prohibited) {
-      AppDelegate()
+      AXUIElement.setGlobalMessagingTimeout(seconds: 1.0)
+      return try FloatingMenuBarController()
     }
   }
 }

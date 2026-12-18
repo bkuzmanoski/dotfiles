@@ -1,5 +1,5 @@
-// Shared: Agent AudioDevice CGEvent Comparable DefaultAudioDeviceObserver Duration EventTap Log MachTimebase OSStatus
-// Shared: Permission
+// Shared: Agent AudioDevice CGEvent Comparable DefaultAudioDeviceObserver EventTap Log MachTimebase OSStatus
+// Shared: Permission QueueTimer
 
 import AVFAudio
 import AppKit
@@ -203,7 +203,7 @@ private struct AudioSourceBuffer: Sendable {
       rightChannelSamples.reserveCapacity(reserveCount)
     }
 
-    var didProvideInputData = false
+    var hasProvidedInputData = false
 
     while true {
       outputBuffer.frameLength = 0
@@ -211,12 +211,12 @@ private struct AudioSourceBuffer: Sendable {
       var conversionError: NSError?
 
       let conversionStatus = audioConverter.convert(to: outputBuffer, error: &conversionError) { _, inputStatus in
-        guard !didProvideInputData else {
+        guard !hasProvidedInputData else {
           inputStatus.pointee = .endOfStream
           return nil
         }
 
-        didProvideInputData = true
+        hasProvidedInputData = true
         inputStatus.pointee = .haveData
 
         return inputBuffer
@@ -282,8 +282,8 @@ private struct AudioSourceBuffer: Sendable {
   }
 }
 
-// Noncopyable planar stereo sample storage for zero-ARC `Span` mixing on the render thread.
-private struct RenderSampleBuffer: ~Copyable {
+// Noncopyable planar stereo PCM storage for zero-ARC `Span` mixing on the render thread.
+private struct RenderSourceBuffer: ~Copyable {
   let frameCount: Int
 
   private let leftChannelStorage: UnsafeMutableBufferPointer<Float>
@@ -314,34 +314,34 @@ private struct RenderSampleBuffer: ~Copyable {
     intoLeftChannel leftChannelDestination: inout MutableSpan<Float>,
     rightChannel rightChannelDestination: inout MutableSpan<Float>
   ) -> Int {
-    let framesToMix = min(requestedFrameCount, frameCount - startFrame)
+    let mixFrameCount = min(requestedFrameCount, frameCount - startFrame)
     let leftChannelSource = leftChannelStorage.span
     let rightChannelSource = rightChannelStorage.span
 
-    for frameIndex in 0..<framesToMix {
+    for frameIndex in 0..<mixFrameCount {
       let destinationIndex = destinationOffset + frameIndex
 
       leftChannelDestination[destinationIndex] += leftChannelSource[startFrame + frameIndex]
       rightChannelDestination[destinationIndex] += rightChannelSource[startFrame + frameIndex]
     }
 
-    return framesToMix
+    return mixFrameCount
   }
 }
 
-private struct RenderSampleBank: ~Copyable {
+private struct RenderSourceBank: ~Copyable {
   let count: Int
 
-  private let storage: UnsafeMutablePointer<RenderSampleBuffer>
+  private let storage: UnsafeMutablePointer<RenderSourceBuffer>
 
   init(sources: [AudioSourceBuffer]) {
     precondition(!sources.isEmpty)
 
     let count = sources.count
-    let storage = UnsafeMutablePointer<RenderSampleBuffer>.allocate(capacity: count)
+    let storage = UnsafeMutablePointer<RenderSourceBuffer>.allocate(capacity: count)
 
     for (index, source) in sources.enumerated() {
-      storage.advanced(by: index).initialize(to: RenderSampleBuffer(source: source))
+      storage.advanced(by: index).initialize(to: RenderSourceBuffer(source: source))
     }
 
     self.count = count
@@ -353,19 +353,19 @@ private struct RenderSampleBank: ~Copyable {
     storage.deallocate()
   }
 
-  borrowing func frameCount(at index: Int) -> Int {
-    return storage.advanced(by: index).pointee.frameCount
+  borrowing func frameCount(at sourceIndex: Int) -> Int {
+    return storage.advanced(by: sourceIndex).pointee.frameCount
   }
 
   borrowing func mix(
-    sampleIndex: Int,
+    sourceIndex: Int,
     fromFrame startFrame: Int,
     destinationOffset: Int = 0,
     frameCount requestedFrameCount: Int,
     intoLeftChannel leftChannelDestination: inout MutableSpan<Float>,
     rightChannel rightChannelDestination: inout MutableSpan<Float>
   ) -> Int {
-    return storage.advanced(by: sampleIndex).pointee.mix(
+    return storage.advanced(by: sourceIndex).pointee.mix(
       fromFrame: startFrame,
       destinationOffset: destinationOffset,
       frameCount: requestedFrameCount,
@@ -376,7 +376,7 @@ private struct RenderSampleBank: ~Copyable {
 }
 
 private struct PlaybackTrigger: BitwiseCopyable {
-  let sampleIndex: UInt8
+  let sourceIndex: UInt8
   let eventTimestampTicks: UInt64
 }
 
@@ -395,7 +395,7 @@ private struct PlaybackTriggerQueue: ~Copyable {
     )
 
     let storage = UnsafeMutableBufferPointer<PlaybackTrigger>.allocate(capacity: capacity)
-    storage.initialize(repeating: PlaybackTrigger(sampleIndex: 0, eventTimestampTicks: 0))
+    storage.initialize(repeating: PlaybackTrigger(sourceIndex: 0, eventTimestampTicks: 0))
 
     self.storage = storage
     self.indexMask = UInt32(capacity - 1)
@@ -487,9 +487,9 @@ private struct RenderControl: ~Copyable {
 // output unit is confirmed stopped.
 private struct RenderThreadState: ~Copyable {
   private struct PlaybackVoice {
-    var sampleIndex = 0
+    var sourceIndex = 0
     var frameIndex = 0
-    var delayFrames = 0
+    var delayFrameCount = 0
     var eventTimestampTicks: UInt64 = 0
     var sequenceNumber: UInt64 = 0
     var isActive = false
@@ -506,7 +506,7 @@ private struct RenderThreadState: ~Copyable {
   private static let maximumPreservedTriggerSeparationDuration: Duration = .milliseconds(30)
 
   private let framesPerTick: Double
-  private let sampleBank: RenderSampleBank
+  private let sourceBank: RenderSourceBank
   private let gainSmoothingStep: Float
   private let maximumPreservedTriggerSeparationFrameCount: Int
   private var voices = VoiceBuffer(repeating: PlaybackVoice())
@@ -518,7 +518,7 @@ private struct RenderThreadState: ~Copyable {
   init(sources: [AudioSourceBuffer], sampleRate: Double, initialGain: Float) {
     self.currentGain = initialGain
     self.framesPerTick = sampleRate * MachTimebase.secondsPerTick
-    self.sampleBank = RenderSampleBank(sources: sources)
+    self.sourceBank = RenderSourceBank(sources: sources)
     self.gainSmoothingStep = Float(1 / max(1, sampleRate * (Self.gainSmoothingDuration / .seconds(1))))
     self.maximumPreservedTriggerSeparationFrameCount = Int(
       (sampleRate * (Self.maximumPreservedTriggerSeparationDuration / .seconds(1))).rounded()
@@ -541,7 +541,7 @@ private struct RenderThreadState: ~Copyable {
 
     let triggers = unstartedVoices.map { voice in
       PlaybackTrigger(
-        sampleIndex: UInt8(voice.sampleIndex),
+        sourceIndex: UInt8(voice.sourceIndex),
         eventTimestampTicks: voice.eventTimestampTicks
       )
     }
@@ -593,30 +593,30 @@ private struct RenderThreadState: ~Copyable {
     }
 
     for slotIndex in voices.indices where voices[slotIndex].isActive {
-      let delayFrames = voices[slotIndex].delayFrames
+      let delayFrameCount = voices[slotIndex].delayFrameCount
 
-      if delayFrames >= frameCount {
-        voices[slotIndex].delayFrames = delayFrames - frameCount
+      if delayFrameCount >= frameCount {
+        voices[slotIndex].delayFrameCount = delayFrameCount - frameCount
         continue
       }
 
-      if delayFrames > 0 {
-        voices[slotIndex].delayFrames = 0
+      if delayFrameCount > 0 {
+        voices[slotIndex].delayFrameCount = 0
       }
 
-      let sampleIndex = voices[slotIndex].sampleIndex
+      let sourceIndex = voices[slotIndex].sourceIndex
       let startFrame = voices[slotIndex].frameIndex
-      let mixedFrameCount = sampleBank.mix(
-        sampleIndex: sampleIndex,
+      let mixedFrameCount = sourceBank.mix(
+        sourceIndex: sourceIndex,
         fromFrame: startFrame,
-        destinationOffset: delayFrames,
-        frameCount: frameCount - delayFrames,
+        destinationOffset: delayFrameCount,
+        frameCount: frameCount - delayFrameCount,
         intoLeftChannel: &leftChannelOutput,
         rightChannel: &rightChannelOutput
       )
       let nextFrame = startFrame + mixedFrameCount
 
-      if nextFrame >= sampleBank.frameCount(at: sampleIndex) {
+      if nextFrame >= sourceBank.frameCount(at: sourceIndex) {
         voices[slotIndex].isActive = false
       } else {
         voices[slotIndex].frameIndex = nextFrame
@@ -643,9 +643,9 @@ private struct RenderThreadState: ~Copyable {
 
   private mutating func drainPendingTriggers(from control: borrowing RenderControl) {
     control.playbackTriggerQueue.dequeuePending { trigger in
-      let sampleIndex = Int(trigger.sampleIndex)
+      let sourceIndex = Int(trigger.sourceIndex)
 
-      guard sampleIndex < sampleBank.count else {
+      guard sourceIndex < sourceBank.count else {
         return
       }
 
@@ -657,14 +657,14 @@ private struct RenderThreadState: ~Copyable {
         let lastTimestamp = lastScheduledEventTimestampTicks
       {
         let elapsedTicks = trigger.eventTimestampTicks > lastTimestamp ? trigger.eventTimestampTicks - lastTimestamp : 0
-        let separationFrames = UInt64(
+        let separationFrameCount = UInt64(
           min(Double(elapsedTicks) * framesPerTick, Double(maximumPreservedTriggerSeparationFrameCount)).rounded()
         )
 
-        scheduledStartFrame = max(earliestStartFrame, lastStartFrame &+ separationFrames)
+        scheduledStartFrame = max(earliestStartFrame, lastStartFrame &+ separationFrameCount)
       }
 
-      let delayFrames = Int(scheduledStartFrame &- streamFramePosition)
+      let delayFrameCount = Int(scheduledStartFrame &- streamFramePosition)
       let slotIndex = allocateVoiceSlot()
       let sequenceNumber = nextVoiceSequenceNumber
 
@@ -673,9 +673,9 @@ private struct RenderThreadState: ~Copyable {
       self.lastScheduledEventTimestampTicks = trigger.eventTimestampTicks
 
       voices[slotIndex] = PlaybackVoice(
-        sampleIndex: sampleIndex,
+        sourceIndex: sourceIndex,
         frameIndex: 0,
-        delayFrames: delayFrames,
+        delayFrameCount: delayFrameCount,
         eventTimestampTicks: trigger.eventTimestampTicks,
         sequenceNumber: sequenceNumber,
         isActive: true
@@ -942,7 +942,9 @@ private final class HALOutputUnit {
   }
 
   @discardableResult
-  func stop(preservingPendingTriggers: Bool = false) -> (isStopped: Bool, pendingTriggers: [PlaybackTrigger]) {
+  func stop(
+    preservingPendingTriggers shouldPreservePendingTriggers: Bool = false
+  ) -> (isStopped: Bool, pendingTriggers: [PlaybackTrigger]) {
     switch state {
     case .stopped, .disposed:
       return (true, [])
@@ -960,7 +962,7 @@ private final class HALOutputUnit {
       self.state = .stopped
 
       let pendingTriggers: [PlaybackTrigger] = withStoppedRenderContext { context in
-        guard preservingPendingTriggers else {
+        guard shouldPreservePendingTriggers else {
           context.renderState.pointee.resetVoices()
           context.control.pointee.playbackTriggerQueue.reset()
           return []
@@ -977,12 +979,14 @@ private final class HALOutputUnit {
   }
 
   @discardableResult
-  func dispose(preservingPendingTriggers: Bool = false) -> (isDisposed: Bool, pendingTriggers: [PlaybackTrigger]) {
+  func dispose(
+    preservingPendingTriggers shouldPreservePendingTriggers: Bool = false
+  ) -> (isDisposed: Bool, pendingTriggers: [PlaybackTrigger]) {
     guard state != .disposed else {
       return (true, [])
     }
 
-    let (isStopped, pendingTriggers) = stop(preservingPendingTriggers: preservingPendingTriggers)
+    let (isStopped, pendingTriggers) = stop(preservingPendingTriggers: shouldPreservePendingTriggers)
 
     guard isStopped else {
       return (false, [])
@@ -1046,7 +1050,7 @@ private final class HALOutputUnit {
   }
 
   private static func setProperty<Value: BitwiseCopyable>(
-    _ propertyID: AudioUnitPropertyID,
+    _ propertyIdentifier: AudioUnitPropertyID,
     scope: AudioUnitScope,
     on audioUnit: AudioUnit,
     value: Value,
@@ -1056,7 +1060,7 @@ private final class HALOutputUnit {
       withUnsafePointer(to: value) { valuePointer in
         AudioUnitSetProperty(
           audioUnit,
-          propertyID,
+          propertyIdentifier,
           scope,
           0,
           valuePointer,
@@ -1078,44 +1082,6 @@ private final class HALOutputUnit {
 
     renderContext.deinitialize(count: 1)
     renderContext.deallocate()
-  }
-}
-
-// Reusable one-shot `DispatchSourceTimer` confined to a single serial queue.
-private final class QueueTimer {
-  private let queue: DispatchSerialQueue
-  private var timer: any DispatchSourceTimer?
-
-  init(queue: DispatchSerialQueue) {
-    self.queue = queue
-  }
-
-  deinit {
-    cancel()
-  }
-
-  func schedule(after delay: Duration, leeway: Duration, handler: @escaping () -> Void) {
-    let deadline: DispatchTime = .now() + delay.dispatchTimeInterval
-    let leewayInterval = leeway.dispatchTimeInterval
-
-    if let timer {
-      timer.setEventHandler(handler: handler)
-      timer.schedule(deadline: deadline, leeway: leewayInterval)
-
-      return
-    }
-
-    let timer = DispatchSource.makeTimerSource(queue: queue)
-    timer.setEventHandler(handler: handler)
-    timer.schedule(deadline: deadline, leeway: leewayInterval)
-    timer.resume()
-
-    self.timer = timer
-  }
-
-  func cancel() {
-    timer?.cancel()
-    self.timer = nil
   }
 }
 
@@ -1152,7 +1118,7 @@ private final class SoundEffectManager: @unchecked Sendable {
     let outputDeviceName: String?
     let sampleRate: Double?
     let bufferFrameSize: UInt32?
-    let isRunning: Bool
+    let isOutputUnitRunning: Bool
     let alertGain: Float
     let timeSinceLastOutputUnitStop: Duration?
     let isWarmRestartPreRollArmed: Bool
@@ -1181,17 +1147,12 @@ private final class SoundEffectManager: @unchecked Sendable {
     }
   }
 
-  private enum State {
-    case active(ActiveState)
-    case invalidated
-  }
-
   private final class ActiveState {
-    let orphanOutputUnitCleanupTimer: QueueTimer
     let alertVolumeObservationTask: Task<Void, Never>
+    var orphanedOutputUnitCleanupTimer: QueueTimer
     var deviceSession: DeviceSession?
     var orphanedOutputUnits: [OrphanedOutputUnit] = []
-    var lastOutputUnitStopTimes: [AudioDevice: ContinuousClock.Instant] = [:]
+    var restartPolicy = OutputUnitRestartPolicy()
     var cachedAlertGain: Float
     var alertVolumeRefreshCooldownTracker = CooldownTracker(
       interval: SoundEffectManager.alertVolumeRefreshInterval,
@@ -1200,31 +1161,47 @@ private final class SoundEffectManager: @unchecked Sendable {
     var nextDeviceSessionIdentifier: UInt64 = 0
 
     init(
-      playbackQueue: DispatchSerialQueue,
       initialAlertGain: Float,
-      alertVolumeObservationTask: Task<Void, Never>
+      alertVolumeObservationTask: Task<Void, Never>,
+      orphanedOutputUnitCleanupTimer: consuming QueueTimer
     ) {
-      self.orphanOutputUnitCleanupTimer = QueueTimer(queue: playbackQueue)
-      self.alertVolumeObservationTask = alertVolumeObservationTask
       self.cachedAlertGain = initialAlertGain
+      self.alertVolumeObservationTask = alertVolumeObservationTask
+      self.orphanedOutputUnitCleanupTimer = orphanedOutputUnitCleanupTimer
     }
 
     deinit {
       alertVolumeObservationTask.cancel()
     }
+
+    func preRollDuration(for device: AudioDevice) -> Duration {
+      let hasFailedStop = orphanedOutputUnits.contains {
+        $0.outputUnit.device == device && $0.outputUnit.state == .stopFailed
+      }
+      return restartPolicy.preRollDuration(for: device, hasFailedStop: hasFailedStop)
+    }
   }
 
   private final class DeviceSession {
     enum OutputUnitState {
-      case unconfigured(retryCooldown: CooldownTracker? = nil)
+      case unconfigured(configurationRetryCooldownTracker: CooldownTracker? = nil)
       case configured(HALOutputUnit)
+
+      mutating func recordConfigurationFailure() {
+        self = .unconfigured(
+          configurationRetryCooldownTracker: CooldownTracker(
+            interval: SoundEffectManager.configurationRetryInterval,
+            startedAt: .now
+          )
+        )
+      }
     }
 
     let identifier: UInt64
     let device: AudioDevice
-    let idleStopTimer: QueueTimer
+    var idleStopTimer: QueueTimer
     var outputUnitState: OutputUnitState = .unconfigured()
-    var hasLoggedBufferSizeError = false
+    var hasLoggedBufferFrameSizeError = false
 
     var outputUnit: HALOutputUnit? {
       if case .configured(let outputUnit) = outputUnitState {
@@ -1240,10 +1217,10 @@ private final class SoundEffectManager: @unchecked Sendable {
     private var sampleRateObservationTask: Task<Void, Never>?
     private var bufferFrameSizeObservationTask: Task<Void, Never>?
 
-    init(identifier: UInt64, device: AudioDevice, playbackQueue: DispatchSerialQueue) {
+    init(identifier: UInt64, device: AudioDevice, idleStopTimer: consuming QueueTimer) {
       self.identifier = identifier
       self.device = device
-      self.idleStopTimer = QueueTimer(queue: playbackQueue)
+      self.idleStopTimer = idleStopTimer
     }
 
     deinit {
@@ -1251,13 +1228,13 @@ private final class SoundEffectManager: @unchecked Sendable {
     }
 
     func startPropertyObservationTasksIfNeeded(
-      ignoringCooldown: Bool = false,
+      ignoringCooldown shouldIgnoreCooldown: Bool = false,
       makeSampleRateTask: () -> Task<Void, Never>?,
       makeBufferFrameSizeTask: () -> Task<Void, Never>?
     ) {
       guard
         sampleRateObservationTask == nil || bufferFrameSizeObservationTask == nil,
-        ignoringCooldown || !propertyObservationRetryCooldownTracker.isActive
+        shouldIgnoreCooldown || !propertyObservationRetryCooldownTracker.isActive
       else {
         return
       }
@@ -1287,8 +1264,47 @@ private final class SoundEffectManager: @unchecked Sendable {
     }
   }
 
+  private struct OutputUnitRestartPolicy {
+    // On built-in speakers (macOS 27.3), `AudioOutputUnitStop` mutes output at ~35 ms but postpones hardware shutdown
+    // until ~585 ms. Restarting before shutdown completes triggers a 5–7 ms fade-in that masks a click's initial
+    // transient. Applying a silent pre-roll on restarts within the warm-restart window holds playback until after the
+    // fade-in (with margin on both timings) without adding latency to cold starts.
+    private static let warmRestartPreRollWindow: Duration = .seconds(1)
+    private static let warmRestartPreRollDuration: Duration = .milliseconds(10)
+
+    private var lastStopTimes: [AudioDevice: ContinuousClock.Instant] = [:]
+
+    func timeSinceLastStop(for device: AudioDevice) -> Duration? {
+      return lastStopTimes[device].map { ContinuousClock.now - $0 }
+    }
+
+    func preRollDuration(for device: AudioDevice, hasFailedStop: Bool) -> Duration {
+      // A failed stop leaves the actual stop time unknown. Treat restarts as warm until cleanup completes.
+      if hasFailedStop {
+        return Self.warmRestartPreRollDuration
+      }
+
+      // Tracking local stops rather than observing `kAudioDevicePropertyDeviceIsRunningSomewhere` avoids an extra Core
+      // Audio listener and retry lifecycle, at the cost of missing restarts ~35–585 ms after another process stops
+      // audio while this output unit is stopped.
+      guard let elapsed = timeSinceLastStop(for: device), elapsed < Self.warmRestartPreRollWindow else {
+        return .zero
+      }
+
+      return Self.warmRestartPreRollDuration
+    }
+
+    mutating func recordStop(for device: AudioDevice) {
+      self.lastStopTimes[device] = .now
+    }
+
+    mutating func reset() {
+      self.lastStopTimes.removeAll()
+    }
+  }
+
   private struct OrphanedOutputUnit {
-    let unit: HALOutputUnit
+    let outputUnit: HALOutputUnit
     var disposalAttempts = 0
   }
 
@@ -1297,22 +1313,16 @@ private final class SoundEffectManager: @unchecked Sendable {
   private static let maximumSupportedFramesPerSlice: UInt32 = 8192
   private static let idleStopDelay: Duration = .seconds(5)
   private static let timerLeeway: Duration = .milliseconds(250)
-  // On built-in speakers (macOS 27.3), `AudioOutputUnitStop` mutes output at ~35 ms but postpones hardware shutdown
-  // until ~585 ms. Restarting before shutdown completes triggers a 5–7 ms fade-in that masks a click's initial
-  // transient. Applying a silent pre-roll on restarts within the warm-restart window holds playback until after the
-  // fade-in (with margin on both timings) without adding latency to cold starts.
-  private static let warmRestartPreRollWindow: Duration = .seconds(1)
-  private static let warmRestartPreRollDuration: Duration = .milliseconds(10)
   private static let alertVolumeRefreshInterval: Duration = .seconds(1)
   private static let configurationRetryInterval: Duration = .seconds(2)
   private static let propertyObservationRetryInterval: Duration = .seconds(2)
-  private static let orphanCleanupDelay: Duration = .seconds(2)
-  private static let maximumOrphanDisposalAttempts = 5
+  private static let orphanedOutputUnitCleanupDelay: Duration = .seconds(2)
+  private static let maximumOrphanedOutputUnitDisposalAttempts = 5
 
   private let sourceBuffers: [AudioSourceBuffer]
   private let playbackQueue = DispatchSerialQueue(label: "\(Configuration.subsystem).playback", qos: .userInteractive)
   private let playbackQueueKey = DispatchSpecificKey<Void>()
-  private var state: State = .invalidated
+  private var activeState: ActiveState?
 
   init(soundFileDirectoryURL: URL) throws(Error) {
     guard FileManager.default.fileExists(atPath: soundFileDirectoryURL.path(percentEncoded: false)) else {
@@ -1329,17 +1339,17 @@ private final class SoundEffectManager: @unchecked Sendable {
         "SoundEffect raw values must match SoundEffect.allCases order"
       )
 
-      let soundURL = soundFileDirectoryURL.appending(path: soundEffect.fileName)
-      let soundPath = soundURL.path(percentEncoded: false)
+      let soundFileURL = soundFileDirectoryURL.appending(path: soundEffect.fileName)
+      let soundFilePath = soundFileURL.path(percentEncoded: false)
 
-      guard FileManager.default.fileExists(atPath: soundPath) else {
-        throw .soundFileNotFound(soundEffect: soundEffect, path: soundPath)
+      guard FileManager.default.fileExists(atPath: soundFilePath) else {
+        throw .soundFileNotFound(soundEffect: soundEffect, path: soundFilePath)
       }
 
       do {
-        return try AudioSourceBuffer.load(from: soundURL)
+        return try AudioSourceBuffer.load(from: soundFileURL)
       } catch {
-        throw .failedToLoadSoundFile(soundEffect: soundEffect, path: soundPath, underlyingError: error)
+        throw .failedToLoadSoundFile(soundEffect: soundEffect, path: soundFilePath, underlyingError: error)
       }
     }
 
@@ -1360,12 +1370,18 @@ private final class SoundEffectManager: @unchecked Sendable {
         }
       }
 
-      self.state = .active(
-        ActiveState(
-          playbackQueue: playbackQueue,
-          initialAlertGain: AlertVolume.currentLinearGain(),
-          alertVolumeObservationTask: alertVolumeObservationTask
-        )
+      let orphanedOutputUnitCleanupTimer = QueueTimer(dispatchQueue: playbackQueue) { [weak self] in
+        guard let self, let activeState = self.activeState else {
+          return
+        }
+
+        self.reapOrphanedOutputUnits(in: activeState)
+      }
+
+      self.activeState = ActiveState(
+        initialAlertGain: AlertVolume.currentLinearGain(),
+        alertVolumeObservationTask: alertVolumeObservationTask,
+        orphanedOutputUnitCleanupTimer: orphanedOutputUnitCleanupTimer
       )
     }
   }
@@ -1376,14 +1392,12 @@ private final class SoundEffectManager: @unchecked Sendable {
 
   func invalidate() {
     performOnPlaybackQueueSync {
-      guard case .active(let activeState) = state else {
+      guard let activeState = activeState.take() else {
         return
       }
 
-      self.state = .invalidated
-
       activeState.alertVolumeObservationTask.cancel()
-      activeState.orphanOutputUnitCleanupTimer.cancel()
+      activeState.orphanedOutputUnitCleanupTimer.cancel()
       clearOutputDevice(in: activeState)
       reapOrphanedOutputUnits(in: activeState, shouldAbandonPersistentFailures: true)
     }
@@ -1397,7 +1411,7 @@ private final class SoundEffectManager: @unchecked Sendable {
 
   func play(soundEffect: SoundEffect, eventTimestampTicks: UInt64) {
     let trigger = PlaybackTrigger(
-      sampleIndex: soundEffect.rawValue,
+      sourceIndex: soundEffect.rawValue,
       eventTimestampTicks: eventTimestampTicks
     )
 
@@ -1420,24 +1434,21 @@ private final class SoundEffectManager: @unchecked Sendable {
 
   func diagnosticState() -> DiagnosticState? {
     return performOnPlaybackQueueSync {
-      guard case .active(let activeState) = state else {
+      guard let activeState else {
         return nil
       }
 
       let currentDevice = activeState.deviceSession?.device
-      let isRunning = activeState.deviceSession?.outputUnit?.state == .running
-      let timeSinceLastOutputUnitStop =
-        currentDevice
-        .flatMap { activeState.lastOutputUnitStopTimes[$0] }
-        .map { ContinuousClock.now - $0 }
+      let isOutputUnitRunning = activeState.deviceSession?.outputUnit?.state == .running
+      let timeSinceLastOutputUnitStop = currentDevice.flatMap { activeState.restartPolicy.timeSinceLastStop(for: $0) }
       let isWarmRestartPreRollArmed =
-        !isRunning && (currentDevice.map { shouldApplyWarmRestartPreRoll(for: $0, in: activeState) } ?? false)
+        !isOutputUnitRunning && (currentDevice.map { activeState.preRollDuration(for: $0) != .zero } ?? false)
 
       return DiagnosticState(
         outputDeviceName: currentDevice.flatMap { try? $0.name },
         sampleRate: currentDevice.flatMap { try? $0.nominalSampleRate },
         bufferFrameSize: currentDevice.flatMap { try? $0.bufferFrameSize },
-        isRunning: isRunning,
+        isOutputUnitRunning: isOutputUnitRunning,
         alertGain: activeState.cachedAlertGain,
         timeSinceLastOutputUnitStop: timeSinceLastOutputUnitStop,
         isWarmRestartPreRollArmed: isWarmRestartPreRollArmed
@@ -1453,18 +1464,18 @@ private final class SoundEffectManager: @unchecked Sendable {
     return playbackQueue.sync(execute: work)
   }
 
-  private func refreshAlertVolume(ignoringCooldown: Bool = false) {
+  private func refreshAlertVolume(ignoringCooldown shouldIgnoreCooldown: Bool = false) {
     dispatchPrecondition(condition: .onQueue(playbackQueue))
 
-    guard case .active(let activeState) = state else {
+    guard let activeState else {
       return
     }
 
-    refreshAlertVolume(in: activeState, ignoringCooldown: ignoringCooldown)
+    refreshAlertVolume(in: activeState, ignoringCooldown: shouldIgnoreCooldown)
   }
 
-  private func refreshAlertVolume(in activeState: ActiveState, ignoringCooldown: Bool = false) {
-    guard ignoringCooldown || !activeState.alertVolumeRefreshCooldownTracker.isActive else {
+  private func refreshAlertVolume(in activeState: ActiveState, ignoringCooldown shouldIgnoreCooldown: Bool = false) {
+    guard shouldIgnoreCooldown || !activeState.alertVolumeRefreshCooldownTracker.isActive else {
       return
     }
 
@@ -1478,7 +1489,7 @@ private final class SoundEffectManager: @unchecked Sendable {
   private func configureOutputDevice(_ device: AudioDevice?) {
     dispatchPrecondition(condition: .onQueue(playbackQueue))
 
-    guard case .active(let activeState) = state, device != activeState.deviceSession?.device else {
+    guard let activeState, device != activeState.deviceSession?.device else {
       return
     }
 
@@ -1489,10 +1500,14 @@ private final class SoundEffectManager: @unchecked Sendable {
       return
     }
 
+    let idleStopTimer = QueueTimer(dispatchQueue: playbackQueue) { [weak self] in
+      self?.stopOutputUnit()
+    }
+
     let session = DeviceSession(
       identifier: activeState.nextDeviceSessionIdentifier,
       device: device,
-      playbackQueue: playbackQueue
+      idleStopTimer: idleStopTimer
     )
 
     activeState.nextDeviceSessionIdentifier &+= 1
@@ -1518,14 +1533,14 @@ private final class SoundEffectManager: @unchecked Sendable {
   private func resetForAudioServiceRestart() {
     dispatchPrecondition(condition: .onQueue(playbackQueue))
 
-    guard case .active(let activeState) = state else {
+    guard let activeState else {
       return
     }
 
     Log.info("Core Audio service restarted. Resetting output unit state.")
     clearOutputDevice(in: activeState)
     reapOrphanedOutputUnits(in: activeState)
-    activeState.lastOutputUnitStopTimes.removeAll()
+    activeState.restartPolicy.reset()
   }
 
   private func configureDeviceSession(
@@ -1548,9 +1563,12 @@ private final class SoundEffectManager: @unchecked Sendable {
     }
   }
 
-  private func startPropertyObservationTasksIfNeeded(for session: DeviceSession, ignoringCooldown: Bool = false) {
+  private func startPropertyObservationTasksIfNeeded(
+    for session: DeviceSession,
+    ignoringCooldown shouldIgnoreCooldown: Bool = false
+  ) {
     session.startPropertyObservationTasksIfNeeded(
-      ignoringCooldown: ignoringCooldown,
+      ignoringCooldown: shouldIgnoreCooldown,
       makeSampleRateTask: { observeSampleRate(for: session) },
       makeBufferFrameSizeTask: { observeBufferFrameSize(for: session) }
     )
@@ -1596,7 +1614,7 @@ private final class SoundEffectManager: @unchecked Sendable {
           playbackQueue.async { [weak self] in
             guard
               let self,
-              case .active(let activeState) = state,
+              let activeState,
               let session = activeState.deviceSession,
               session.identifier == sessionIdentifier
             else {
@@ -1624,7 +1642,7 @@ private final class SoundEffectManager: @unchecked Sendable {
       return
     }
 
-    session.hasLoggedBufferSizeError = false
+    session.hasLoggedBufferFrameSizeError = false
 
     reconfigureOutputUnit(
       in: activeState,
@@ -1728,9 +1746,10 @@ private final class SoundEffectManager: @unchecked Sendable {
     let device = session.device
     let resampledBuffers = try sourceBuffers.map { try $0.resampled(to: sampleRate) }
     let bufferFrameSizeRange =
-      performBufferSizeOperation(in: session, "read buffer frame size range", try device.bufferFrameSizeRange) ?? nil
+      performBufferFrameSizeOperation(in: session, "read buffer frame size range", try device.bufferFrameSizeRange)
+      ?? nil
     let currentBufferFrameSize =
-      performBufferSizeOperation(in: session, "read buffer frame size", try device.bufferFrameSize) ?? 0
+      performBufferFrameSizeOperation(in: session, "read buffer frame size", try device.bufferFrameSize) ?? 0
     let targetBufferFrameSize =
       bufferFrameSizeRange.map { Self.preferredBufferFrameSize.clamped(to: $0) }
       ?? Self.preferredBufferFrameSize
@@ -1757,7 +1776,7 @@ private final class SoundEffectManager: @unchecked Sendable {
       maximumFramesPerSlice: maximumFramesPerSlice
     )
 
-    performBufferSizeOperation(
+    performBufferFrameSizeOperation(
       in: session,
       "set buffer frame size to \(targetBufferFrameSize) frames",
       try device.setBufferFrameSize(targetBufferFrameSize)
@@ -1776,13 +1795,11 @@ private final class SoundEffectManager: @unchecked Sendable {
 
     disposeOutputUnit(in: activeState, for: session)
 
-    session.outputUnitState = .unconfigured(
-      retryCooldown: CooldownTracker(interval: Self.configurationRetryInterval, startedAt: .now)
-    )
+    session.outputUnitState.recordConfigurationFailure()
   }
 
   @discardableResult
-  private func performBufferSizeOperation<Result>(
+  private func performBufferFrameSizeOperation<Result>(
     in session: DeviceSession,
     _ operationDescription: String,
     _ operation: @autoclosure () throws(AudioDevice.Error) -> Result
@@ -1790,17 +1807,17 @@ private final class SoundEffectManager: @unchecked Sendable {
     do {
       return try operation()
     } catch {
-      logBufferSizeErrorOnce(in: session, "Failed to \(operationDescription): \(error.localizedDescription)")
+      logBufferFrameSizeErrorOnce(in: session, "Failed to \(operationDescription): \(error.localizedDescription)")
       return nil
     }
   }
 
-  private func logBufferSizeErrorOnce(in session: DeviceSession, _ message: String) {
-    guard !session.hasLoggedBufferSizeError else {
+  private func logBufferFrameSizeErrorOnce(in session: DeviceSession, _ message: String) {
+    guard !session.hasLoggedBufferFrameSizeError else {
       return
     }
 
-    session.hasLoggedBufferSizeError = true
+    session.hasLoggedBufferFrameSizeError = true
 
     Log.error(message)
   }
@@ -1808,7 +1825,7 @@ private final class SoundEffectManager: @unchecked Sendable {
   private func play(trigger: PlaybackTrigger) {
     dispatchPrecondition(condition: .onQueue(playbackQueue))
 
-    guard case .active(let activeState) = state, let session = activeState.deviceSession else {
+    guard let activeState, let session = activeState.deviceSession else {
       return
     }
 
@@ -1823,10 +1840,10 @@ private final class SoundEffectManager: @unchecked Sendable {
       outputUnit.enqueueTrigger(trigger)
       scheduleIdleStop(for: session)
 
-    case .unconfigured(let retryCooldown):
+    case .unconfigured(let configurationRetryCooldownTracker):
       refreshAlertVolume(in: activeState, ignoringCooldown: true)
 
-      guard activeState.cachedAlertGain > 0, retryCooldown?.isActive != true else {
+      guard activeState.cachedAlertGain > 0, configurationRetryCooldownTracker?.isActive != true else {
         return
       }
 
@@ -1841,7 +1858,7 @@ private final class SoundEffectManager: @unchecked Sendable {
 
       startPropertyObservationTasksIfNeeded(for: session)
 
-      if let currentBufferFrameSize = performBufferSizeOperation(
+      if let currentBufferFrameSize = performBufferFrameSizeOperation(
         in: session,
         "read buffer frame size",
         try session.device.bufferFrameSize
@@ -1877,44 +1894,22 @@ private final class SoundEffectManager: @unchecked Sendable {
   ) throws(HALOutputUnit.Error) {
     dispatchPrecondition(condition: .onQueue(playbackQueue))
 
-    let preRollDuration =
-      shouldApplyWarmRestartPreRoll(for: outputUnit.device, in: activeState) ? Self.warmRestartPreRollDuration : .zero
-
     try outputUnit.start(
       initialGain: activeState.cachedAlertGain,
-      preRollDuration: preRollDuration,
+      preRollDuration: activeState.preRollDuration(for: outputUnit.device),
       initialTriggers: initialTriggers
     )
     scheduleIdleStop(for: session)
   }
 
-  private func shouldApplyWarmRestartPreRoll(for device: AudioDevice, in activeState: ActiveState) -> Bool {
-    // If an orphaned unit on this device failed to stop, its actual stop time is unknown. Treat restarts as warm until
-    // cleanup completes.
-    if activeState.orphanedOutputUnits.contains(where: { $0.unit.device == device && $0.unit.state == .stopFailed }) {
-      return true
-    }
-
-    // Track only local stops rather than observing `kAudioDevicePropertyDeviceIsRunningSomewhere`. This avoids
-    // an extra Core Audio listener and retry lifecycle, accepting a narrow gap if a click arrives ~35–585 ms
-    // after another process stops audio while the output unit is stopped.
-    guard let lastStopTime = activeState.lastOutputUnitStopTimes[device] else {
-      return false
-    }
-
-    return ContinuousClock.now - lastStopTime < Self.warmRestartPreRollWindow
-  }
-
   private func scheduleIdleStop(for session: DeviceSession) {
-    session.idleStopTimer.schedule(after: Self.idleStopDelay, leeway: Self.timerLeeway) { [weak self] in
-      self?.stopOutputUnit()
-    }
+    session.idleStopTimer.schedule(after: Self.idleStopDelay, leeway: Self.timerLeeway)
   }
 
   private func stopOutputUnit() {
     dispatchPrecondition(condition: .onQueue(playbackQueue))
 
-    guard case .active(let activeState) = state, let session = activeState.deviceSession else {
+    guard let activeState, let session = activeState.deviceSession else {
       return
     }
 
@@ -1944,7 +1939,7 @@ private final class SoundEffectManager: @unchecked Sendable {
   private func disposeOutputUnit(
     in activeState: ActiveState,
     for session: DeviceSession,
-    preservingPendingTriggers: Bool = false
+    preservingPendingTriggers shouldPreservePendingTriggers: Bool = false
   ) -> [PlaybackTrigger] {
     dispatchPrecondition(condition: .onQueue(playbackQueue))
 
@@ -1957,7 +1952,7 @@ private final class SoundEffectManager: @unchecked Sendable {
     session.outputUnitState = .unconfigured()
 
     let (isDisposed, pendingTriggers) = withOutputUnitStopTracking(for: outputUnit, in: activeState) {
-      outputUnit.dispose(preservingPendingTriggers: preservingPendingTriggers)
+      outputUnit.dispose(preservingPendingTriggers: shouldPreservePendingTriggers)
     }
 
     if !isDisposed {
@@ -1977,7 +1972,7 @@ private final class SoundEffectManager: @unchecked Sendable {
 
     switch (previousState, outputUnit.state) {
     case (.running, .stopped), (.running, .disposed), (.stopFailed, .stopped), (.stopFailed, .disposed):
-      activeState.lastOutputUnitStopTimes[outputUnit.device] = .now
+      activeState.restartPolicy.recordStop(for: outputUnit.device)
 
     default:
       break
@@ -1986,67 +1981,61 @@ private final class SoundEffectManager: @unchecked Sendable {
     return result
   }
 
-  private func trackOrphanedOutputUnit(_ unit: HALOutputUnit, in activeState: ActiveState) {
-    activeState.orphanedOutputUnits.append(OrphanedOutputUnit(unit: unit))
-    scheduleOrphanCleanup(in: activeState)
+  private func trackOrphanedOutputUnit(_ outputUnit: HALOutputUnit, in activeState: ActiveState) {
+    activeState.orphanedOutputUnits.append(OrphanedOutputUnit(outputUnit: outputUnit))
+    scheduleOrphanedOutputUnitCleanup(in: activeState)
   }
 
-  private func scheduleOrphanCleanup(in activeState: ActiveState) {
+  private func scheduleOrphanedOutputUnitCleanup(in activeState: ActiveState) {
     guard !activeState.orphanedOutputUnits.isEmpty else {
-      activeState.orphanOutputUnitCleanupTimer.cancel()
+      activeState.orphanedOutputUnitCleanupTimer.cancel()
       return
     }
 
-    activeState.orphanOutputUnitCleanupTimer.schedule(
-      after: Self.orphanCleanupDelay,
+    activeState.orphanedOutputUnitCleanupTimer.schedule(
+      after: Self.orphanedOutputUnitCleanupDelay,
       leeway: Self.timerLeeway
-    ) { [weak self] in
-      guard let self, case .active(let activeState) = self.state else {
-        return
-      }
-
-      self.reapOrphanedOutputUnits(in: activeState)
-    }
+    )
   }
 
   private func reapOrphanedOutputUnits(in activeState: ActiveState, shouldAbandonPersistentFailures: Bool = false) {
     dispatchPrecondition(condition: .onQueue(playbackQueue))
 
-    var remainingOrphanOutputUnits: [OrphanedOutputUnit] = []
+    var remainingOrphanedOutputUnits: [OrphanedOutputUnit] = []
 
-    for var orphanOutputUnit in activeState.orphanedOutputUnits {
-      let (isDisposed, _) = withOutputUnitStopTracking(for: orphanOutputUnit.unit, in: activeState) {
-        orphanOutputUnit.unit.dispose()
+    for var orphanedOutputUnit in activeState.orphanedOutputUnits {
+      let (isDisposed, _) = withOutputUnitStopTracking(for: orphanedOutputUnit.outputUnit, in: activeState) {
+        orphanedOutputUnit.outputUnit.dispose()
       }
 
       if isDisposed {
         continue
       }
 
-      orphanOutputUnit.disposalAttempts += 1
+      orphanedOutputUnit.disposalAttempts += 1
 
-      if shouldAbandonPersistentFailures || orphanOutputUnit.disposalAttempts >= Self.maximumOrphanDisposalAttempts {
+      if shouldAbandonPersistentFailures
+        || orphanedOutputUnit.disposalAttempts >= Self.maximumOrphanedOutputUnitDisposalAttempts
+      {
         Log.error(
-          "Abandoning orphaned output unit after \(orphanOutputUnit.disposalAttempts) failed disposal attempts."
+          "Abandoning orphaned output unit after \(orphanedOutputUnit.disposalAttempts) failed disposal attempts."
         )
         continue
       }
 
-      remainingOrphanOutputUnits.append(orphanOutputUnit)
+      remainingOrphanedOutputUnits.append(orphanedOutputUnit)
     }
 
-    activeState.orphanedOutputUnits = remainingOrphanOutputUnits
+    activeState.orphanedOutputUnits = remainingOrphanedOutputUnits
 
-    scheduleOrphanCleanup(in: activeState)
+    scheduleOrphanedOutputUnitCleanup(in: activeState)
   }
 }
 
 @MainActor
-private final class ClickSoundController {
-  private let startDate = Date.now
+private final class ClickSoundController: AgentController {
   private let soundEffectManager: SoundEffectManager
   private let eventTap: EventTap
-  // Held to keep the observer alive; optional so its callbacks can capture `[weak self]` during `init`.
   private var defaultAudioDeviceObserver: DefaultAudioDeviceObserver?
   private var isEnabled = true
   private var isSuspended = true
@@ -2059,7 +2048,7 @@ private final class ClickSoundController {
     )
 
     eventTap.eventObserver = { [weak self] event in
-      self?.handleEvent(event)
+      self?.handleEventTapEvent(event)
     }
 
     self.defaultAudioDeviceObserver = DefaultAudioDeviceObserver(
@@ -2080,21 +2069,25 @@ private final class ClickSoundController {
   }
 
   isolated deinit {
+    invalidate()
+  }
+
+  func handleCommand(_ command: ToggleAgentCommand) {
+    switch command {
+    case .toggle: toggleEnabled()
+    }
+  }
+
+  func invalidate() {
     // Invalidate explicitly rather than relying on `soundEffectManager`'s own `deinit` as an in-flight playback-queue
     // closure or observation task can retain it past the controller's deallocation, deferring HAL output unit disposal
     // past exit. `invalidate()` drains the playback queue synchronously.
     soundEffectManager.invalidate()
   }
 
-  func toggleEnabled() {
-    self.isEnabled.toggle()
-
-    updateEventTapState()
-  }
-
-  func logDiagnosticReport() {
+  func diagnosticLines() -> [String] {
     guard let soundEffectManagerState = soundEffectManager.diagnosticState() else {
-      return
+      return []
     }
 
     let lastOutputUnitStopDescription =
@@ -2102,24 +2095,28 @@ private final class ClickSoundController {
         "\($0.formatted(.units(allowed: [.milliseconds], width: .abbreviated))) ago"
       } ?? "<none>"
 
-    Log.info(
-      """
-      Diagnostic report:
-        Started: \(startDate.formatted(.dateTime))
-        \(Permission.inputMonitoring.diagnosticLine)
-        Enabled: \(isEnabled)
-        Event tap active: \(eventTap.isActive)
-        Event tap Mach port valid: \(eventTap.isMachPortValid)
-        Suspended: \(isSuspended)
-        Output device: \(soundEffectManagerState.outputDeviceName ?? "<none>")
-        Sample rate: \(soundEffectManagerState.sampleRate.map { "\(($0 / 1000).formatted()) kHz" } ?? "<none>")
-        Buffer frame size: \(soundEffectManagerState.bufferFrameSize.map(String.init) ?? "<none>")
-        Output unit running: \(soundEffectManagerState.isRunning)
-        Last output unit stop: \(lastOutputUnitStopDescription)
-        Warm restart pre-roll armed: \(soundEffectManagerState.isWarmRestartPreRollArmed)
-        Alert gain: \(soundEffectManagerState.alertGain.formatted(.number.precision(.fractionLength(3))))
-      """
-    )
+    return
+      [
+        Permission.inputMonitoring.diagnosticLine,
+        "Enabled: \(isEnabled)"
+      ]
+      + eventTap.diagnosticLines
+      + [
+        "Suspended: \(isSuspended)",
+        "Output device: \(soundEffectManagerState.outputDeviceName ?? "<none>")",
+        "Sample rate: \(soundEffectManagerState.sampleRate.map { "\(($0 / 1000).formatted()) kHz" } ?? "<none>")",
+        "Buffer frame size: \(soundEffectManagerState.bufferFrameSize.map(String.init) ?? "<none>")",
+        "Output unit running: \(soundEffectManagerState.isOutputUnitRunning)",
+        "Last output unit stop: \(lastOutputUnitStopDescription)",
+        "Warm restart pre-roll armed: \(soundEffectManagerState.isWarmRestartPreRollArmed)",
+        "Alert gain: \(soundEffectManagerState.alertGain.formatted(.number.precision(.fractionLength(3))))"
+      ]
+  }
+
+  private func toggleEnabled() {
+    self.isEnabled.toggle()
+
+    updateEventTapState()
   }
 
   private func setOutputDevice(_ device: AudioDevice?) {
@@ -2146,7 +2143,7 @@ private final class ClickSoundController {
     }
   }
 
-  private func handleEvent(_ event: CGEvent) {
+  private func handleEventTapEvent(_ event: CGEvent) {
     guard event.mouseEventSubtype == .touch else {
       return
     }
@@ -2170,47 +2167,15 @@ private final class ClickSoundController {
   }
 }
 
-@MainActor
-private final class AppDelegate: NSObject, AgentDelegate {
-  private var clickSoundController: ClickSoundController?
-
-  func applicationDidFinishLaunching(_ notification: Notification) {
-    do {
-      let soundEffectManager = try SoundEffectManager(
-        soundFileDirectoryURL: URL(filePath: Configuration.soundFileDirectoryPath, directoryHint: .isDirectory)
-      )
-
-      self.clickSoundController = try ClickSoundController(soundEffectManager: soundEffectManager)
-    } catch {
-      Log.error(error.localizedDescription)
-      exit(EXIT_FAILURE)
-    }
-  }
-
-  func applicationWillTerminate(_ notification: Notification) {
-    self.clickSoundController = nil
-  }
-
-  func handleIPCCommand(_ ipcCommand: IPCCommand) {
-    switch ipcCommand {
-    case .toggle: clickSoundController?.toggleEnabled()
-    case .printLog: clickSoundController?.logDiagnosticReport()
-    case .quit: NSApplication.shared.terminate(nil)
-    }
-  }
-}
-
-private enum IPCCommand: String, AgentIPCCommand {
-  case toggle
-  case printLog = "print-log"
-  case quit
-}
-
 @main
 enum ClickSoundEffects {
   static func main() {
     Agent.run(subsystem: Configuration.subsystem, activationPolicy: .prohibited) {
-      AppDelegate()
+      let soundEffectManager = try SoundEffectManager(
+        soundFileDirectoryURL: URL(filePath: Configuration.soundFileDirectoryPath, directoryHint: .isDirectory)
+      )
+
+      return try ClickSoundController(soundEffectManager: soundEffectManager)
     }
   }
 }

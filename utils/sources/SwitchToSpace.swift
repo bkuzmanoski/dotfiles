@@ -1,11 +1,12 @@
-// Shared: Agent CGEvent Comparable Data DisplaySpaces Log NSScreen Permission SkyLightFramework WindowManagerOverlay
+// Shared: Agent CGEvent Comparable Data DisplaySpaces Log NotificationCenter NSScreen Permission SkyLightFramework
+// Shared: WindowManagerOverlay
 
 import AppKit
 
 private enum Configuration {
   static let subsystem = "industries.britown.SwitchToSpace"
-  static let spaceChangeTimeout: Duration = .seconds(2)
-  static let spaceChangePollInterval: Duration = .milliseconds(10)
+  static let spaceTransitionTimeout: Duration = .seconds(2)
+  static let spaceTransitionPollInterval: Duration = .milliseconds(10)
 }
 
 private enum ScrollDirection {
@@ -49,13 +50,13 @@ private struct IOFixedPoint: RawRepresentable {
 }
 
 private struct DockSwipeEvent {
-  private static let size = 0x44
-  private static let sizeWithVelocity = 0x60
+  private static let payloadSize = 0x44
+  private static let payloadSizeWithVelocity = 0x60
   private static let cgEventDataKey: UInt16 = 0x106d
   private static let dockSwipeEventSize: UInt32 = 0x28
   private static let velocityEventSize: UInt32 = 0x1c
   private static let dockSwipeFlavor: UInt16 = 3
-  private static let positionX = IOFixedPoint(clamping: 0.1)
+  private static let dockSwipePositionX = IOFixedPoint(clamping: 0.1)
 
   private enum Offset {
     static let timestamp = 0x00
@@ -99,14 +100,14 @@ private struct DockSwipeEvent {
     progress dockSwipeProgress: IOFixedPoint,
     velocityX: IOFixedPoint? = nil
   ) {
-    self.bytes = [UInt8](repeating: 0, count: velocityX == nil ? Self.size : Self.sizeWithVelocity)
+    self.bytes = [UInt8](repeating: 0, count: velocityX == nil ? Self.payloadSize : Self.payloadSizeWithVelocity)
 
     setValue(timestamp, at: Offset.timestamp)
     setValue(UInt32(velocityX == nil ? 1 : 2), at: Offset.eventCount)
     setValue(Self.dockSwipeEventSize, at: Offset.dockSwipeEventSize)
     setValue(IOHIDEventType.dockSwipe.rawValue, at: Offset.dockSwipeEventType)
     setValue(gesturePhase.rawValue << 24, at: Offset.dockSwipeOptions)
-    setValue(Self.positionX.rawValue, at: Offset.dockSwipePositionX)
+    setValue(Self.dockSwipePositionX.rawValue, at: Offset.dockSwipePositionX)
     setValue(IOHIDGestureMotion.horizontal.rawValue, at: Offset.dockSwipeMotion)
     setValue(Self.dockSwipeFlavor, at: Offset.dockSwipeFlavor)
     setValue(dockSwipeProgress.rawValue, at: Offset.dockSwipeProgress)
@@ -125,8 +126,43 @@ private struct DockSwipeEvent {
 }
 
 @MainActor
-private final class SpaceSwitcher {
-  enum Direction {
+private final class SpaceSwitcher: AgentController {
+  enum Command: AgentCommand {
+    case left
+    case right
+    case space(Int)
+
+    static let validSpaceRange = 1...9
+
+    static var allCases: [Command] { [.left, .right] + validSpaceRange.map { .space($0) } }
+
+    var rawValue: String {
+      switch self {
+      case .left: "left"
+      case .right: "right"
+      case .space(let number): String(number)
+      }
+    }
+
+    init?(rawValue: String) {
+      switch rawValue {
+      case "left":
+        self = .left
+
+      case "right":
+        self = .right
+
+      default:
+        guard let number = Int(rawValue), Self.validSpaceRange.contains(number) else {
+          return nil
+        }
+
+        self = .space(number)
+      }
+    }
+  }
+
+  private enum Direction {
     case left
     case right
   }
@@ -142,13 +178,12 @@ private final class SpaceSwitcher {
 
     var errorDescription: String? {
       switch self {
-      case .failedToCreateEvent: "Failed to create space switch gesture event."
+      case .failedToCreateEvent: "Failed to create Dock swipe event."
       case .timedOut: "Timed out waiting for space switch."
       }
     }
   }
 
-  private let startDate = Date.now
   private let skyLightFramework: SkyLightFramework
   private var scrollDirectionObservationTask: Task<Void, Never>?
   private var pendingSwitchRequest: SwitchRequest?
@@ -170,16 +205,11 @@ private final class SpaceSwitcher {
 
     self.skyLightFramework = try SkyLightFramework()
 
-    self.scrollDirectionObservationTask = Task { [weak self] in
-      for await _ in DistributedNotificationCenter.default().notifications(
-        named: ScrollDirection.didChangeNotification
-      ) {
-        guard let self else {
-          break
-        }
-
-        self.scrollDirection = .current
-      }
+    self.scrollDirectionObservationTask = DistributedNotificationCenter.default().observe(
+      ScrollDirection.didChangeNotification,
+      for: self
+    ) { spaceSwitcher in
+      spaceSwitcher.scrollDirection = .current
     }
   }
 
@@ -188,7 +218,25 @@ private final class SpaceSwitcher {
     switchTask?.cancel()
   }
 
-  func switchSpace(direction: Direction) {
+  func handleCommand(_ command: Command) {
+    switch command {
+    case .left: switchSpace(direction: .left)
+    case .right: switchSpace(direction: .right)
+    case .space(let number): switchToSpace(index: number - 1)
+    }
+  }
+
+  func diagnosticLines() -> [String] {
+    return [
+      Permission.systemAndAppProtectionOverride.diagnosticLine,
+      "Space switch in progress: \(switchTask != nil)",
+      "Scroll direction: \(scrollDirection)",
+      "Timeouts: \(timeoutCount)",
+      "Last timeout: \(lastTimeoutDate?.formatted(.dateTime) ?? "never")"
+    ]
+  }
+
+  private func switchSpace(direction: Direction) {
     guard let displaySpaces = displaySpacesContainingMouse() else {
       return
     }
@@ -212,7 +260,7 @@ private final class SpaceSwitcher {
     )
   }
 
-  func switchToSpace(index spaceIndex: Int) {
+  private func switchToSpace(index spaceIndex: Int) {
     guard let displaySpaces = displaySpacesContainingMouse() else {
       return
     }
@@ -225,20 +273,6 @@ private final class SpaceSwitcher {
     }
 
     requestSwitch(to: displaySpaces.spaceIDs[spaceIndex], on: displaySpaces.displayIdentifier)
-  }
-
-  func logDiagnosticReport() {
-    Log.info(
-      """
-      Diagnostic report:
-        Started: \(startDate.formatted(.dateTime))
-        \(Permission.systemAndAppProtectionOverride.diagnosticLine)
-        Space switch in progress: \(switchTask != nil)
-        Scroll direction: \(scrollDirection)
-        Timeouts: \(timeoutCount)
-        Last timeout: \(lastTimeoutDate?.formatted(.dateTime) ?? "never")
-      """
-    )
   }
 
   private func displaySpacesContainingMouse() -> DisplaySpaces? {
@@ -262,13 +296,13 @@ private final class SpaceSwitcher {
 
       while !Task.isCancelled {
         do {
-          guard let target = try self?.postNextSpaceSwitchGestures() else {
+          guard let switchRequest = try self?.postNextDockSwipeEvents() else {
             return
           }
 
           try await Self.waitForSpaceTransition(
-            to: target.targetSpaceID,
-            on: target.displayIdentifier,
+            to: switchRequest.targetSpaceID,
+            on: switchRequest.displayIdentifier,
             using: skyLightFramework
           )
 
@@ -289,7 +323,7 @@ private final class SpaceSwitcher {
     }
   }
 
-  private func postNextSpaceSwitchGestures() throws(SwitchError) -> SwitchRequest? {
+  private func postNextDockSwipeEvents() throws(SwitchError) -> SwitchRequest? {
     guard
       let switchRequest = pendingSwitchRequest,
       !isWindowManagerOverlaySuppressingDockSwipes,
@@ -329,16 +363,16 @@ private final class SpaceSwitcher {
   }
 
   private static func waitForSpaceTransition(
-    to spaceID: SpaceID,
+    to targetSpaceID: SpaceID,
     on displayIdentifier: DisplayIdentifier,
     using skyLightFramework: SkyLightFramework
   ) async throws {
-    let deadline = ContinuousClock.now + Configuration.spaceChangeTimeout
+    let deadline = ContinuousClock.now + Configuration.spaceTransitionTimeout
 
     while ContinuousClock.now < deadline {
-      try await Task.sleep(for: Configuration.spaceChangePollInterval)
+      try await Task.sleep(for: Configuration.spaceTransitionPollInterval)
 
-      if skyLightFramework.displaySpaces(for: displayIdentifier)?.currentSpaceID == spaceID {
+      if skyLightFramework.displaySpaces(for: displayIdentifier)?.currentSpaceID == targetSpaceID {
         return
       }
     }
@@ -349,84 +383,11 @@ private final class SpaceSwitcher {
   }
 }
 
-@MainActor
-private final class AppDelegate: NSObject, AgentDelegate {
-  private var spaceSwitcher: SpaceSwitcher?
-
-  func applicationDidFinishLaunching(_ notification: Notification) {
-    do {
-      self.spaceSwitcher = try SpaceSwitcher()
-    } catch {
-      Log.error(error.localizedDescription)
-      exit(EXIT_FAILURE)
-    }
-  }
-
-  func applicationWillTerminate(_ notification: Notification) {
-    self.spaceSwitcher = nil
-  }
-
-  func handleIPCCommand(_ ipcCommand: IPCCommand) {
-    switch ipcCommand {
-    case .left: spaceSwitcher?.switchSpace(direction: .left)
-    case .right: spaceSwitcher?.switchSpace(direction: .right)
-    case .space(let number): spaceSwitcher?.switchToSpace(index: number - 1)
-    case .printLog: spaceSwitcher?.logDiagnosticReport()
-    case .quit: NSApplication.shared.terminate(nil)
-    }
-  }
-}
-
-private enum IPCCommand: AgentIPCCommand {
-  case left
-  case right
-  case space(Int)
-  case printLog
-  case quit
-
-  static let validSpaceRange = 1...9
-
-  static var allCases: [IPCCommand] { [.left, .right] + validSpaceRange.map { .space($0) } + [.printLog, .quit] }
-
-  var rawValue: String {
-    switch self {
-    case .left: "left"
-    case .right: "right"
-    case .space(let number): String(number)
-    case .printLog: "print-log"
-    case .quit: "quit"
-    }
-  }
-
-  init?(rawValue: String) {
-    switch rawValue.lowercased() {
-    case "left":
-      self = .left
-
-    case "right":
-      self = .right
-
-    case "print-log":
-      self = .printLog
-
-    case "quit":
-      self = .quit
-
-    default:
-      guard let number = Int(rawValue), Self.validSpaceRange.contains(number) else {
-        return nil
-      }
-
-      self = .space(number)
-    }
-  }
-}
-
 @main
 enum SwitchToSpace {
   static func main() {
     Agent.run(subsystem: Configuration.subsystem, activationPolicy: .prohibited) {
-      AppDelegate()
+      return try SpaceSwitcher()
     }
   }
 }

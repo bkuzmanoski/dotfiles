@@ -1,11 +1,11 @@
-// Shared: Agent CGEvent EventTap Log Permission
+// Shared: Agent CGEvent EventTap Permission
 
 import AppKit
 import Carbon.HIToolbox
 
 private enum Configuration {
   static let subsystem = "industries.britown.RightCommandHotkeys"
-  static let keymap = [
+  static let hotkeyMappings = [
     CGKeyCode(kVK_ANSI_L): CGKeyCode(kVK_LeftArrow),
     CGKeyCode(kVK_ANSI_Quote): CGKeyCode(kVK_RightArrow),
     CGKeyCode(kVK_ANSI_P): CGKeyCode(kVK_UpArrow),
@@ -15,14 +15,13 @@ private enum Configuration {
 }
 
 @MainActor
-private final class HotkeyManager {
-  private let startDate = Date.now
-  private let keymap: [CGKeyCode: CGKeyCode]
+private final class HotkeyManager: AgentController {
+  private let hotkeyMappings: [CGKeyCode: CGKeyCode]
   private let eventTap: EventTap
   private var activeHotkeys: [CGKeyCode: CGKeyCode] = [:]
 
-  init(keymap: [CGKeyCode: CGKeyCode]) throws {
-    self.keymap = keymap
+  init(hotkeyMappings: [CGKeyCode: CGKeyCode]) throws {
+    self.hotkeyMappings = hotkeyMappings
     self.eventTap = try EventTap(location: .cgSessionEventTap, filtering: [.keyDown, .keyUp])
 
     eventTap.eventHandler = { [weak self] event in
@@ -40,18 +39,14 @@ private final class HotkeyManager {
     releaseHotkeys { _ in true }
   }
 
-  func logDiagnosticReport() {
-    Log.info(
-      """
-      Diagnostic report:
-        Started: \(startDate.formatted(.dateTime))
-        \(Permission.systemAndAppProtectionOverride.diagnosticLine)
-        Event tap active: \(eventTap.isActive)
-        Event tap Mach port valid: \(eventTap.isMachPortValid)
-        Active hotkeys: \(activeHotkeys.count)
-        Mapped hotkeys: \(keymap.count)
-      """
-    )
+  func diagnosticLines() -> [String] {
+    return
+      [Permission.systemAndAppProtectionOverride.diagnosticLine]
+      + eventTap.diagnosticLines
+      + [
+        "Active hotkeys: \(activeHotkeys.count)",
+        "Mapped hotkeys: \(hotkeyMappings.count)"
+      ]
   }
 
   private func handleEvent(_ event: CGEvent) -> Bool {
@@ -60,19 +55,20 @@ private final class HotkeyManager {
 
     let mappedKeyCode: CGKeyCode
 
-    if !isKeyDown, let activeHotkey = activeHotkeys[keyCode] {
+    if !isKeyDown, let activeMappedKeyCode = activeHotkeys[keyCode] {
       activeHotkeys[keyCode] = nil
-      mappedKeyCode = activeHotkey
+      mappedKeyCode = activeMappedKeyCode
 
-    } else if isKeyDown, event.flags.contains(.maskRightCommand), let mappedCode = keymap[keyCode] {
-      activeHotkeys[keyCode] = mappedCode
-      mappedKeyCode = mappedCode
+    } else if isKeyDown, event.flags.contains(.maskRightCommand), let configuredMappedKeyCode = hotkeyMappings[keyCode]
+    {
+      activeHotkeys[keyCode] = configuredMappedKeyCode
+      mappedKeyCode = configuredMappedKeyCode
 
     } else {
       return false
     }
 
-    return postMappedKeyEvent(keyCode: mappedKeyCode, isKeyDown: isKeyDown, flags: event.flags)
+    return postMappedKeyEvent(keyCode: mappedKeyCode, isKeyDown: isKeyDown, modifierFlags: event.flags)
   }
 
   private func releaseStaleHotkeys() {
@@ -80,70 +76,40 @@ private final class HotkeyManager {
   }
 
   private func releaseHotkeys(where shouldRelease: (CGKeyCode) -> Bool) {
-    let flags = CGEventSource.flagsState(.combinedSessionState)
+    let modifierFlags = CGEventSource.flagsState(.combinedSessionState)
 
     for (keyCode, mappedKeyCode) in activeHotkeys where shouldRelease(keyCode) {
       activeHotkeys[keyCode] = nil
-      postMappedKeyEvent(keyCode: mappedKeyCode, isKeyDown: false, flags: flags)
+      postMappedKeyEvent(keyCode: mappedKeyCode, isKeyDown: false, modifierFlags: modifierFlags)
     }
   }
 
   @discardableResult
-  private func postMappedKeyEvent(keyCode: CGKeyCode, isKeyDown: Bool, flags: CGEventFlags) -> Bool {
+  private func postMappedKeyEvent(keyCode: CGKeyCode, isKeyDown: Bool, modifierFlags: CGEventFlags) -> Bool {
     guard let mappedEvent = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: isKeyDown) else {
       return false
     }
 
-    var mappedFlags = flags
+    var mappedModifierFlags = modifierFlags
 
-    mappedFlags.remove(.maskRightCommand)
+    mappedModifierFlags.remove(.maskRightCommand)
 
-    if !flags.contains(.maskLeftCommand) {
-      mappedFlags.remove(.maskCommand)
+    if !modifierFlags.contains(.maskLeftCommand) {
+      mappedModifierFlags.remove(.maskCommand)
     }
 
-    mappedEvent.flags = mappedFlags
+    mappedEvent.flags = mappedModifierFlags
     mappedEvent.post(tap: .cghidEventTap)
 
     return true
   }
 }
 
-@MainActor
-private final class AppDelegate: NSObject, AgentDelegate {
-  private var hotkeyManager: HotkeyManager?
-
-  func applicationDidFinishLaunching(_ notification: Notification) {
-    do {
-      self.hotkeyManager = try HotkeyManager(keymap: Configuration.keymap)
-    } catch {
-      Log.error(error.localizedDescription)
-      exit(EXIT_FAILURE)
-    }
-  }
-
-  func applicationWillTerminate(_ notification: Notification) {
-    self.hotkeyManager = nil
-  }
-
-  func handleIPCCommand(_ ipcCommand: IPCCommand) {
-    switch ipcCommand {
-    case .printLog: hotkeyManager?.logDiagnosticReport()
-    case .quit: NSApplication.shared.terminate(nil)
-    }
-  }
-}
-
-private enum IPCCommand: String, AgentIPCCommand {
-  case printLog = "print-log"
-  case quit
-}
-
 @main
 enum RightCommandHotkeys {
   static func main() {
     Agent.run(subsystem: Configuration.subsystem, activationPolicy: .prohibited) {
-      AppDelegate()
+      return try HotkeyManager(hotkeyMappings: Configuration.hotkeyMappings)
     }
   }
 }

@@ -16,14 +16,9 @@ private enum Configuration {
   static let defaultGainDecibels = 14.0
 }
 
-private enum FilterType {
-  case bandpass
-  case lowpass
-}
-
 private enum Layer {
   case tone(frequency: Glide, envelope: Envelope)
-  case noise(filterType: FilterType, frequency: Double, q: Double, envelope: Envelope)
+  case noise(filter: BiquadFilter.Mode, envelope: Envelope)
 }
 
 private struct Envelope {
@@ -64,24 +59,28 @@ private struct Glide {
   }
 }
 
-private struct Biquad {
-  private var b0 = 0.0
-  private var b1 = 0.0
-  private var b2 = 0.0
-  private var a1 = 0.0
-  private var a2 = 0.0
+private struct BiquadFilter {
+  enum Mode {
+    case bandpass(frequency: Double, qualityFactor: Double)
+    case lowpass(frequency: Double, resonanceDecibels: Double)
+  }
+
+  private let b0: Double
+  private let b1: Double
+  private let b2: Double
+  private let a1: Double
+  private let a2: Double
   private var x1 = 0.0
   private var x2 = 0.0
   private var y1 = 0.0
   private var y2 = 0.0
 
-  init(type: FilterType, frequency: Double, q: Double) {
-    let w0 = 2 * Double.pi * frequency / Configuration.sampleRate
-    let cosW0 = cos(w0)
-
-    switch type {
-    case .bandpass:
-      let alpha = sin(w0) / (2 * q)
+  init(_ mode: Mode) {
+    switch mode {
+    case .bandpass(let frequency, let qualityFactor):
+      let w0 = 2 * Double.pi * frequency / Configuration.sampleRate
+      let cosW0 = cos(w0)
+      let alpha = sin(w0) / (2 * qualityFactor)
       let a0 = 1 + alpha
 
       self.b0 = alpha / a0
@@ -90,8 +89,10 @@ private struct Biquad {
       self.a1 = -2 * cosW0 / a0
       self.a2 = (1 - alpha) / a0
 
-    case .lowpass:
-      let alpha = sin(w0) / (2 * pow(10, q / 20))
+    case .lowpass(let frequency, let resonanceDecibels):
+      let w0 = 2 * Double.pi * frequency / Configuration.sampleRate
+      let cosW0 = cos(w0)
+      let alpha = sin(w0) / (2 * pow(10, resonanceDecibels / 20))
       let a0 = 1 + alpha
 
       self.b0 = (1 - cosW0) / 2 / a0
@@ -163,7 +164,7 @@ private enum Theme: String, CaseIterable {
     }
   }
 
-  func selectLayers(modifiers: Modifiers) -> [Layer] {
+  func selectCueLayers(modifiers: Modifiers) -> [Layer] {
     let pitch = modifiers.clampedPitch
     let length = modifiers.clampedLength
 
@@ -171,9 +172,7 @@ private enum Theme: String, CaseIterable {
     case .default:
       return [
         .noise(
-          filterType: .bandpass,
-          frequency: 2800 * pitch,
-          q: 2.2,
+          filter: .bandpass(frequency: 2800 * pitch, qualityFactor: 2.2),
           envelope: Envelope(attack: 0.001, decay: 0.008 * length, peak: 0.16 * modifiers.gain(baseFrequency: 2800))
         ),
         .tone(
@@ -185,15 +184,11 @@ private enum Theme: String, CaseIterable {
     case .press:
       return [
         .noise(
-          filterType: .bandpass,
-          frequency: 4800 * pitch,
-          q: 8,
+          filter: .bandpass(frequency: 4800 * pitch, qualityFactor: 8),
           envelope: Envelope(attack: 0.001, decay: 0.006 * length, peak: 0.12 * modifiers.gain(baseFrequency: 4800))
         ),
         .noise(
-          filterType: .bandpass,
-          frequency: 3240 * pitch,
-          q: 2,
+          filter: .bandpass(frequency: 3240 * pitch, qualityFactor: 2),
           envelope: Envelope(attack: 0.001, decay: 0.006 * length, peak: 0.06 * modifiers.gain(baseFrequency: 3240))
         ),
         .tone(
@@ -225,7 +220,7 @@ private enum Renderer {
     let leftImpulseResponse = makeRoomImpulseResponse(using: &randomNumberGenerator)
     let rightImpulseResponse = makeRoomImpulseResponse(using: &randomNumberGenerator)
 
-    var sendFilter = Biquad(type: .lowpass, frequency: 3500, q: -3)
+    var sendFilter = BiquadFilter(.lowpass(frequency: 3500, resonanceDecibels: -3))
 
     let send = dry.map { sendFilter.process($0 * roomSendGain) }
     let wetLeft = convolve(send, with: leftImpulseResponse)
@@ -261,8 +256,8 @@ private enum Renderer {
           phase += 2 * .pi * frequency.value(at: time) / Configuration.sampleRate
         }
 
-      case .noise(let filterType, let frequency, let q, let envelope):
-        var filter = Biquad(type: filterType, frequency: frequency, q: q)
+      case .noise(let filterMode, let envelope):
+        var filter = BiquadFilter(filterMode)
 
         for frame in 0..<frameCount {
           let time = Double(frame) / Configuration.sampleRate
@@ -484,7 +479,7 @@ enum GenerateClickSounds {
         modifiers.pitch = variant.pitch
 
         let signal = Renderer.render(
-          options.theme.selectLayers(modifiers: modifiers),
+          options.theme.selectCueLayers(modifiers: modifiers),
           masterGain: options.theme.masterGain,
           outputGain: outputGain,
           seed: Configuration.randomSeed + UInt64(index)

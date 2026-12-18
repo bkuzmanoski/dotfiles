@@ -1,5 +1,5 @@
-// Shared: CGPoint CommandLineOptions Comparable Duration FormatStyle Log NSAttributedString NSScreen Permission
-// Shared: SkyLightFramework WindowInfo
+// Shared: CGPoint CommandLineOptions Comparable Duration FormatStyle Log NotificationCenter NSAttributedString NSScreen
+// Shared: Permission SkyLightFramework WindowInfo
 
 import AppKit
 
@@ -249,7 +249,7 @@ private enum PixelCapture {
 
     var rgba: [Float] = [0, 0, 0, 0]
 
-    let didDraw = rgba.withUnsafeMutableBytes { buffer in
+    let hasDrawnPixel = rgba.withUnsafeMutableBytes { buffer in
       guard
         let context = CGContext(
           data: buffer.baseAddress,
@@ -269,7 +269,7 @@ private enum PixelCapture {
       return true
     }
 
-    guard didDraw else {
+    guard hasDrawnPixel else {
       throw Error.failedToCreateBitmapContext
     }
 
@@ -299,7 +299,7 @@ private final class LabelView: NSView {
 
   private var attributedString = NSAttributedString()
 
-  static func pillInsetX(forLabelWidth labelWidth: CGFloat, inWidth containerWidth: CGFloat) -> CGFloat {
+  static func labelInsetX(forLabelWidth labelWidth: CGFloat, inContainerWidth containerWidth: CGFloat) -> CGFloat {
     return max(0, floor((containerWidth - labelWidth) / 2))
   }
 
@@ -328,24 +328,18 @@ private final class LabelView: NSView {
       return
     }
 
-    let pillRect = CGRect(
-      x: Self.pillInsetX(forLabelWidth: labelSize.width, inWidth: bounds.width),
+    let labelRect = CGRect(
+      x: Self.labelInsetX(forLabelWidth: labelSize.width, inContainerWidth: bounds.width),
       y: 0,
       width: labelSize.width,
       height: labelSize.height
     )
 
-    Configuration.labelBackgroundColor.setFill()
-    NSBezierPath(
-      roundedRect: pillRect,
-      xRadius: Configuration.labelCornerRadius,
-      yRadius: Configuration.labelCornerRadius
-    ).fill()
-    attributedString.draw(
-      at: CGPoint(
-        x: pillRect.minX + Configuration.labelPadding.horizontal,
-        y: pillRect.minY + Configuration.labelPadding.vertical
-      )
+    attributedString.drawPill(
+      in: labelRect,
+      backgroundColor: Configuration.labelBackgroundColor,
+      cornerRadius: Configuration.labelCornerRadius,
+      padding: Configuration.labelPadding
     )
   }
 }
@@ -386,24 +380,16 @@ private final class LiveColorPreview {
       }
     }
 
-    var isActive: Bool {
-      if case .active = self {
-        return true
-      }
-
-      return false
-    }
-
     static func active(for screen: NSScreen) -> Self {
-      let fps = max(1, screen.maximumFramesPerSecond)
-      let subFrameInterval = Duration.seconds(1.0 / Double(fps * activePollsPerFrame))
+      let framesPerSecond = max(1, screen.maximumFramesPerSecond)
+      let subFrameInterval = Duration.seconds(1.0 / Double(framesPerSecond * activePollsPerFrame))
 
       return .active(interval: min(maximumActiveInterval, subFrameInterval))
     }
 
-    func apply(to timer: any DispatchSourceTimer, fireImmediately: Bool = false) {
+    func apply(to timer: any DispatchSourceTimer, shouldFireImmediately: Bool = false) {
       let repeating = interval.dispatchTimeInterval
-      let deadline: DispatchTime = fireImmediately ? .now() : .now() + repeating
+      let deadline: DispatchTime = shouldFireImmediately ? .now() : .now() + repeating
       timer.schedule(deadline: deadline, repeating: repeating, leeway: leeway.dispatchTimeInterval)
     }
   }
@@ -413,25 +399,73 @@ private final class LiveColorPreview {
     let screen: NSScreen
   }
 
-  @MainActor
-  private final class Session {
-    let captureConnection: SkyLightFramework.Connection
-    var pollSchedule: PollSchedule = .idle
+  private struct PointerState {
     var lastDisplayID: CGDirectDisplayID?
-    var loupeWindowID: CGWindowID?
-    var excludedWindowIDs: Set<CGWindowID>?
-    var lastMouseLocation: CGPoint?
     var lastLoupeCenter: CGPoint?
     var lastLabelSize: CGSize = .zero
-    var lastMoveTime: ContinuousClock.Instant?
-    var lastCapture: (location: PixelCapture.Location, time: ContinuousClock.Instant)?
 
+    private static let idleThreshold: Duration = .milliseconds(100)
     private static let minimumCaptureInterval: Duration = .milliseconds(25)
     private static let idleCaptureInterval: Duration = .milliseconds(100)
+
+    private var lastPointerLocation: CGPoint?
+    private var lastMoveTime: ContinuousClock.Instant?
+    private var lastCapture: (location: PixelCapture.Location, time: ContinuousClock.Instant)?
+
+    mutating func update(
+      pointerLocation: CGPoint,
+      loupeCenter: CGPoint,
+      labelSize: CGSize,
+      hasUnsyncedAppKitFrame: Bool,
+      now: ContinuousClock.Instant
+    ) -> (shouldPollActively: Bool, shouldRepositionPreviewWindow: Bool, shouldSyncAppKitFrame: Bool) {
+      let hasLoupeMoved = loupeCenter != lastLoupeCenter
+
+      if pointerLocation != lastPointerLocation || hasLoupeMoved {
+        self.lastPointerLocation = pointerLocation
+        self.lastMoveTime = now
+      }
+
+      let shouldPollActively = lastMoveTime.map { now - $0 < Self.idleThreshold } ?? false
+      let shouldSyncAppKitFrame = !shouldPollActively && hasUnsyncedAppKitFrame
+      let hasLabelSizeChanged = labelSize != .zero && labelSize != lastLabelSize
+      let shouldResyncDisplay = lastDisplayID == nil && labelSize != .zero
+      let shouldRepositionPreviewWindow =
+        shouldSyncAppKitFrame || hasLoupeMoved || hasLabelSizeChanged || shouldResyncDisplay
+
+      return (shouldPollActively, shouldRepositionPreviewWindow, shouldSyncAppKitFrame)
+    }
+
+    mutating func beginCaptureIfNeeded(at location: PixelCapture.Location, now: ContinuousClock.Instant) -> Bool {
+      if let lastCapture {
+        // Moving within the same pixel doesn't need a new capture until the idle interval picks up content changes.
+        let interval = lastCapture.location == location ? Self.idleCaptureInterval : Self.minimumCaptureInterval
+
+        guard now - lastCapture.time >= interval else {
+          return false
+        }
+      }
+
+      self.lastCapture = (location, now)
+      return true
+    }
+
+    mutating func resetLoupe() {
+      self.lastLoupeCenter = nil
+      self.lastCapture = nil
+    }
+  }
+
+  private struct Session: ~Copyable {
+    let captureConnection: SkyLightFramework.Connection
+    var pointerState = PointerState()
+    var loupeWindowID: CGWindowID?
+    var excludedWindowIDs: Set<CGWindowID>?
 
     private let pollTimer: any DispatchSourceTimer
     private let screenParametersObservationTask: Task<Void, Never>
     private let activity: any NSObjectProtocol
+    private var pollSchedule: PollSchedule = .idle
 
     init(
       pollTimer: any DispatchSourceTimer,
@@ -445,13 +479,13 @@ private final class LiveColorPreview {
       self.activity = activity
     }
 
-    isolated deinit {
+    deinit {
       pollTimer.cancel()
       screenParametersObservationTask.cancel()
       ProcessInfo.processInfo.endActivity(activity)
     }
 
-    func updatePollSchedule(_ desiredSchedule: PollSchedule) {
+    mutating func updatePollSchedule(_ desiredSchedule: PollSchedule) {
       guard desiredSchedule != pollSchedule else {
         return
       }
@@ -460,28 +494,14 @@ private final class LiveColorPreview {
 
       self.pollSchedule = desiredSchedule
     }
-
-    func needsCapture(at location: PixelCapture.Location, now: ContinuousClock.Instant) -> Bool {
-      guard let lastCapture else {
-        return true
-      }
-
-      // Moving within the same pixel doesn't need a new capture until the idle interval picks up content changes.
-      if lastCapture.location == location {
-        return now - lastCapture.time >= Self.idleCaptureInterval
-      }
-
-      return now - lastCapture.time >= Self.minimumCaptureInterval
-    }
   }
 
   private static let colorSamplerProcessName = "ColorSampler"
   private static let colorSamplerLoupeRadius: CGFloat = 60.5
-  private static let idleThreshold: Duration = .milliseconds(100)
   private static let captureSettleDuration: Duration = .milliseconds(100)
 
   private let format: RGBFormatStyle
-  private let window: NSWindow
+  private let previewWindow: NSWindow
   private let labelView = LabelView()
   private var skyLightFramework: SkyLightFramework?
   private var session: Session?
@@ -490,23 +510,23 @@ private final class LiveColorPreview {
   private var lastCaptureEndTime: ContinuousClock.Instant?
 
   init(format: RGBFormatStyle) {
-    let window = NSWindow(
+    let previewWindow = NSWindow(
       contentRect: CGRect(origin: .zero, size: LabelView.maximumLabelSize(for: format)),
       styleMask: .borderless,
       backing: .buffered,
       defer: false
     )
-    window.collectionBehavior = [.ignoresCycle, .stationary, .canJoinAllSpaces, .fullScreenAuxiliary]
-    window.level = .screenSaver
-    window.isOpaque = false
-    window.backgroundColor = .clear
-    window.hasShadow = false
-    window.ignoresMouseEvents = true
-    window.alphaValue = 0
-    window.contentView = labelView
+    previewWindow.collectionBehavior = [.ignoresCycle, .stationary, .canJoinAllSpaces, .fullScreenAuxiliary]
+    previewWindow.level = .screenSaver
+    previewWindow.isOpaque = false
+    previewWindow.backgroundColor = .clear
+    previewWindow.hasShadow = false
+    previewWindow.ignoresMouseEvents = true
+    previewWindow.alphaValue = 0
+    previewWindow.contentView = labelView
 
     self.format = format
-    self.window = window
+    self.previewWindow = previewWindow
   }
 
   func start() throws {
@@ -521,8 +541,8 @@ private final class LiveColorPreview {
     let captureConnection = try skyLightFramework.makeConnection()
 
     labelView.setText("")
-    window.alphaValue = 0
-    window.orderFrontRegardless()
+    previewWindow.alphaValue = 0
+    previewWindow.orderFrontRegardless()
 
     // Poll on an adaptive timer. NSColorSampler renders its loupe asynchronously behind NSEvent.mouseLocation, so we
     // track the loupe window's live bounds directly via SLSGetWindowBounds and mirror its moves with SLSMoveWindow.
@@ -532,19 +552,14 @@ private final class LiveColorPreview {
       self?.pollTimerDidFire()
     }
 
-    PollSchedule.idle.apply(to: pollTimer, fireImmediately: true)
+    PollSchedule.idle.apply(to: pollTimer, shouldFireImmediately: true)
 
-    let screenParametersObservationTask = Task { [weak self] in
-      for await _ in NotificationCenter.default.notifications(
-        named: NSApplication.didChangeScreenParametersNotification
-      ) {
-        guard let self else {
-          break
-        }
-
-        // Route the next move through AppKit to refresh the window's screen and backing scale factor.
-        self.session?.lastDisplayID = nil
-      }
+    let screenParametersObservationTask = NotificationCenter.default.observe(
+      NSApplication.didChangeScreenParametersNotification,
+      for: self
+    ) { liveColorPreview in
+      // Route the next move through AppKit to refresh the window's screen and backing scale factor.
+      liveColorPreview.session?.pointerState.lastDisplayID = nil
     }
 
     // Prevent App Nap, timer coalescing, and background QoS throttling while NSColorSampler holds foreground focus.
@@ -576,7 +591,7 @@ private final class LiveColorPreview {
   }
 
   private func endSession() {
-    window.orderOut(nil)
+    previewWindow.orderOut(nil)
     self.session = nil
   }
 
@@ -586,16 +601,16 @@ private final class LiveColorPreview {
     }
 
     let now = ContinuousClock.now
-    let mouseLocation = NSEvent.mouseLocation
+    let pointerLocation = NSEvent.mouseLocation
 
     if session?.excludedWindowIDs == nil {
       // NSColorSampler sometimes keeps its loupe hidden until the pointer moves.
-      guard let colorSamplerWindows = Self.colorSamplerWindows(withLoupeNear: mouseLocation) else {
+      guard let colorSamplerWindows = Self.colorSamplerWindows(withLoupeNear: pointerLocation) else {
         return
       }
 
       self.session?.loupeWindowID = colorSamplerWindows.loupeWindowID
-      self.session?.excludedWindowIDs = colorSamplerWindows.windowIDs.union([CGWindowID(window.windowNumber)])
+      self.session?.excludedWindowIDs = colorSamplerWindows.windowIDs.union([CGWindowID(previewWindow.windowNumber)])
     }
 
     guard let loupe = currentLoupe() else {
@@ -603,77 +618,58 @@ private final class LiveColorPreview {
       return
     }
 
-    handlePointer(at: mouseLocation, loupe: loupe, now: now)
+    handlePointer(at: pointerLocation, loupe: loupe, now: now)
   }
 
   private func handleMissingLoupe() {
     self.session?.loupeWindowID = nil
     self.session?.excludedWindowIDs = nil
-    self.session?.lastLoupeCenter = nil
-    self.session?.lastCapture = nil
+    self.session?.pointerState.resetLoupe()
 
     labelView.setText("")
-    window.alphaValue = 0
+    previewWindow.alphaValue = 0
 
-    updatePollSchedule(.idle)
+    self.session?.updatePollSchedule(.idle)
   }
 
-  private func handlePointer(at mouseLocation: CGPoint, loupe: Loupe, now: ContinuousClock.Instant) {
-    guard let currentSession = session else {
+  private func handlePointer(at pointerLocation: CGPoint, loupe: Loupe, now: ContinuousClock.Instant) {
+    guard
+      let update = session?.pointerState.update(
+        pointerLocation: pointerLocation,
+        loupeCenter: loupe.center,
+        labelSize: labelView.labelSize,
+        hasUnsyncedAppKitFrame: hasUnsyncedAppKitFrame,
+        now: now
+      )
+    else {
       return
     }
 
-    let didPointerMove = mouseLocation != currentSession.lastMouseLocation
-    let didLoupeMove = loupe.center != currentSession.lastLoupeCenter
-    let didResizeLabel = labelView.labelSize != .zero && labelView.labelSize != currentSession.lastLabelSize
-    let needsDisplayResync = currentSession.lastDisplayID == nil && labelView.labelSize != .zero
-    let shouldSyncAppKitFrame: Bool
+    // Recompute `.active(for:)` while active so the cadence updates if the loupe crosses onto a display with a
+    // different refresh rate.
+    self.session?.updatePollSchedule(update.shouldPollActively ? .active(for: loupe.screen) : .idle)
 
-    if didPointerMove || didLoupeMove {
-      self.session?.lastMoveTime = now
-
-      updatePollSchedule(.active(for: loupe.screen))
-
-      shouldSyncAppKitFrame = false
-
-    } else if let lastMoveTime = currentSession.lastMoveTime, now - lastMoveTime >= Self.idleThreshold {
-      updatePollSchedule(.idle)
-      shouldSyncAppKitFrame = hasUnsyncedAppKitFrame
-
-    } else {
-      if currentSession.pollSchedule.isActive {
-        // Keep the active cadence matched if the loupe crossed onto a display with a different refresh rate.
-        updatePollSchedule(.active(for: loupe.screen))
-      }
-
-      shouldSyncAppKitFrame = false
+    if update.shouldRepositionPreviewWindow {
+      repositionPreviewWindow(for: loupe, shouldSyncAppKitFrame: update.shouldSyncAppKitFrame)
     }
 
-    if didPointerMove {
-      self.session?.lastMouseLocation = mouseLocation
-    }
+    let captureScreen = NSScreen.screen(containing: pointerLocation) ?? loupe.screen
 
-    if shouldSyncAppKitFrame || didLoupeMove || didResizeLabel || needsDisplayResync {
-      repositionLabel(for: loupe, syncingAppKitFrame: shouldSyncAppKitFrame)
-    }
-
-    let captureScreen = NSScreen.screen(containing: mouseLocation) ?? loupe.screen
-
-    captureIfNeeded(at: mouseLocation, on: captureScreen, now: now)
+    captureIfNeeded(at: pointerLocation, on: captureScreen, now: now)
   }
 
-  private func updatePollSchedule(_ desiredSchedule: PollSchedule) {
-    session?.updatePollSchedule(desiredSchedule)
+  private func repositionPreviewWindow(for loupe: Loupe, shouldSyncAppKitFrame: Bool = false) {
+    self.session?.pointerState.lastLoupeCenter = loupe.center
+    self.session?.pointerState.lastLabelSize = labelView.labelSize
+
+    positionPreviewWindow(at: loupe.center, on: loupe.screen, shouldSyncAppKitFrame: shouldSyncAppKitFrame)
   }
 
-  private func repositionLabel(for loupe: Loupe, syncingAppKitFrame: Bool = false) {
-    self.session?.lastLoupeCenter = loupe.center
-    self.session?.lastLabelSize = labelView.labelSize
-
-    positionWindow(at: loupe.center, on: loupe.screen, syncingAppKitFrame: syncingAppKitFrame)
-  }
-
-  private func positionWindow(at loupeCenter: CGPoint, on screen: NSScreen, syncingAppKitFrame: Bool = false) {
+  private func positionPreviewWindow(
+    at loupeCenter: CGPoint,
+    on screen: NSScreen,
+    shouldSyncAppKitFrame: Bool = false
+  ) {
     let labelSize = labelView.labelSize
 
     guard labelSize != .zero else {
@@ -683,73 +679,75 @@ private final class LiveColorPreview {
     let screenFrame = screen.frame
     let offset = Self.colorSamplerLoupeRadius + Configuration.labelOffset
 
-    var originY = loupeCenter.y - offset - labelSize.height
+    var labelOriginY = loupeCenter.y - offset - labelSize.height
 
-    if originY < screenFrame.minY + Configuration.labelMargin {
-      originY = loupeCenter.y + offset
+    if labelOriginY < screenFrame.minY + Configuration.labelMargin {
+      labelOriginY = loupeCenter.y + offset
     }
 
-    let pillOriginX = (loupeCenter.x - labelSize.width / 2).clamped(
+    let labelOriginX = (loupeCenter.x - labelSize.width / 2).clamped(
       to: (screenFrame.minX + Configuration.labelMargin)...max(
         screenFrame.minX + Configuration.labelMargin,
         screenFrame.maxX - labelSize.width - Configuration.labelMargin
       )
     )
     let targetSize = CGSize(
-      width: max(window.frame.width, labelSize.width),
-      height: max(window.frame.height, labelSize.height)
+      width: max(previewWindow.frame.width, labelSize.width),
+      height: max(previewWindow.frame.height, labelSize.height)
     )
-    let pillInsetX = LabelView.pillInsetX(forLabelWidth: labelSize.width, inWidth: targetSize.width)
-    let targetOrigin = CGPoint(x: round(pillOriginX) - pillInsetX, y: round(originY))
+    let labelInsetX = LabelView.labelInsetX(forLabelWidth: labelSize.width, inContainerWidth: targetSize.width)
+    let targetOrigin = CGPoint(x: round(labelOriginX) - labelInsetX, y: round(labelOriginY))
     let quartzOrigin = NSScreen.quartzPoint(fromCocoa: targetOrigin.offsetBy(dy: targetSize.height))
 
     let displayID = screen.cgDirectDisplayID
-    let displayChanged = displayID != nil && displayID != session?.lastDisplayID
-    let needsResize = targetSize != window.frame.size
+    let hasDisplayChanged = displayID != nil && displayID != session?.pointerState.lastDisplayID
+    let shouldResizePreviewWindow = targetSize != previewWindow.frame.size
 
-    self.session?.lastDisplayID = displayID
+    self.session?.pointerState.lastDisplayID = displayID
 
-    // Use the window server for same-screen tracking; use AppKit on reveal, resize, idle resync, or display changes
+    // Use the window server for same-display tracking; use AppKit on reveal, resize, idle resync, or display changes
     // to keep the window's screen, backing scale factor, and cached frame current.
-    if !syncingAppKitFrame,
-      !displayChanged,
-      !needsResize,
-      skyLightFramework?.moveWindow(CGWindowID(window.windowNumber), to: quartzOrigin) == .success
+    if !shouldSyncAppKitFrame,
+      !hasDisplayChanged,
+      !shouldResizePreviewWindow,
+      skyLightFramework?.moveWindow(CGWindowID(previewWindow.windowNumber), to: quartzOrigin) == .success
     {
       self.hasUnsyncedAppKitFrame = true
       return
     }
 
-    let cachedOriginMatches = window.frame.origin == targetOrigin
+    let hasMatchingCachedOrigin = previewWindow.frame.origin == targetOrigin
 
-    window.setFrame(CGRect(origin: targetOrigin, size: targetSize), display: false)
+    previewWindow.setFrame(CGRect(origin: targetOrigin, size: targetSize), display: false)
 
     // If AppKit's cached origin already matched `targetOrigin`, AppKit may have skipped updating the server-side
     // position after prior `SLSMoveWindow` calls.
-    if hasUnsyncedAppKitFrame, cachedOriginMatches {
-      skyLightFramework?.moveWindow(CGWindowID(window.windowNumber), to: quartzOrigin)
+    if hasUnsyncedAppKitFrame, hasMatchingCachedOrigin {
+      skyLightFramework?.moveWindow(CGWindowID(previewWindow.windowNumber), to: quartzOrigin)
     }
 
     self.hasUnsyncedAppKitFrame = false
   }
 
-  private func captureIfNeeded(at mouseLocation: CGPoint, on screen: NSScreen, now: ContinuousClock.Instant) {
+  private func captureIfNeeded(at pointerLocation: CGPoint, on screen: NSScreen, now: ContinuousClock.Instant) {
     guard
       let skyLightFramework,
-      let currentSession = session,
-      let excludedWindowIDs = currentSession.excludedWindowIDs,
+      let excludedWindowIDs = session?.excludedWindowIDs,
+      let captureConnection = session?.captureConnection,
       captureTask == nil,
-      let location = PixelCapture.Location(pointerLocation: mouseLocation, on: screen),
-      currentSession.needsCapture(at: location, now: now)
+      let pixelLocation = PixelCapture.Location(pointerLocation: pointerLocation, on: screen)
     else {
       return
     }
 
-    self.session?.lastCapture = (location, now)
-    self.captureTask = Task { [weak self, captureConnection = currentSession.captureConnection] in
-      let result = await Result {
+    guard session?.pointerState.beginCaptureIfNeeded(at: pixelLocation, now: now) == true else {
+      return
+    }
+
+    self.captureTask = Task { [weak self] in
+      let captureResult = await Result {
         try await PixelCapture.color(
-          at: location,
+          at: pixelLocation,
           excludingWindows: excludedWindowIDs,
           using: skyLightFramework,
           connection: captureConnection
@@ -767,30 +765,30 @@ private final class LiveColorPreview {
         return
       }
 
-      switch result {
+      switch captureResult {
       case .success(let color):
         labelView.setText(color.formatted(format))
 
         let alphaValue: CGFloat = labelView.text.isEmpty ? 0 : 1
 
-        if window.alphaValue != alphaValue {
+        if previewWindow.alphaValue != alphaValue {
           if alphaValue > 0 {
             guard let loupe = currentLoupe() else {
               handleMissingLoupe()
               return
             }
 
-            repositionLabel(for: loupe, syncingAppKitFrame: true)
+            repositionPreviewWindow(for: loupe, shouldSyncAppKitFrame: true)
           }
 
-          window.alphaValue = alphaValue
+          previewWindow.alphaValue = alphaValue
         }
 
       case .failure(PixelCapture.Error.invalidPixel), .failure(PixelCapture.Error.pixelFullyTransparent):
         break
 
       case .failure(let error):
-        Log.error("Live preview unavailable: \(error.localizedDescription)")
+        Log.error("Live color preview unavailable: \(error.localizedDescription)")
         endSession()
       }
     }
@@ -815,13 +813,13 @@ private final class LiveColorPreview {
   }
 
   private static func colorSamplerWindows(
-    withLoupeNear mouseLocation: CGPoint
+    withLoupeNear pointerLocation: CGPoint
   ) -> (loupeWindowID: CGWindowID, windowIDs: Set<CGWindowID>)? {
     let colorSamplerWindowInfos = (WindowInfo.list(options: [.optionOnScreenOnly, .excludeDesktopElements]) ?? [])
       .filter { $0.ownerName == Self.colorSamplerProcessName }
     let loupeWindow =
       colorSamplerWindowInfos
-      .compactMap { windowInfo -> (id: CGWindowID, distanceSquared: CGFloat)? in
+      .compactMap { windowInfo -> (windowID: CGWindowID, squaredDistance: CGFloat)? in
         // The loupe is at cursor level; the sampler's full-screen windows are above it.
         guard windowInfo.level == CGWindowLevelForKey(.cursorWindow) else {
           return nil
@@ -835,15 +833,15 @@ private final class LiveColorPreview {
           return nil
         }
 
-        return (windowInfo.id, center.squaredDistance(to: mouseLocation))
+        return (windowInfo.id, center.squaredDistance(to: pointerLocation))
       }
-      .min { $0.distanceSquared < $1.distanceSquared }
+      .min { $0.squaredDistance < $1.squaredDistance }
 
     guard let loupeWindow else {
       return nil
     }
 
-    return (loupeWindow.id, Set(colorSamplerWindowInfos.map(\.id)))
+    return (loupeWindow.windowID, Set(colorSamplerWindowInfos.map(\.id)))
   }
 }
 
@@ -915,7 +913,7 @@ enum SampleColor {
     do {
       try liveColorPreview?.start()
     } catch {
-      Log.error("Live preview unavailable: \(error.localizedDescription)")
+      Log.error("Live color preview unavailable: \(error.localizedDescription)")
     }
 
     application.run()
@@ -926,17 +924,17 @@ enum SampleColor {
       return EXIT_SUCCESS
     }
 
-    let result = color.formatted(format)
+    let formattedColor = color.formatted(format)
 
-    guard !result.isEmpty else {
+    guard !formattedColor.isEmpty else {
       Log.error("Sampled color has no RGB equivalent.")
       return EXIT_FAILURE
     }
 
     NSPasteboard.general.clearContents()
-    NSPasteboard.general.setString(result, forType: .string)
+    NSPasteboard.general.setString(formattedColor, forType: .string)
 
-    print(result)
+    print(formattedColor)
 
     return EXIT_SUCCESS
   }

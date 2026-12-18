@@ -1,5 +1,5 @@
-// Shared: Accessibility Agent CGError CGPoint Duration EventTap Log NSRunningApplication Permission SkyLightFramework
-// Shared: WindowInfo WindowManagerOverlay
+// Shared: Accessibility Agent CGError CGPoint EventTap Log NotificationCenter NSRunningApplication Permission
+// Shared: QueueTimer SkyLightFramework WindowInfo WindowManagerOverlay
 
 import AppKit
 
@@ -23,14 +23,17 @@ private struct WindowIdentity: Hashable {
 
 // swift-format-ignore: AlwaysUseLowerCamelCase
 @_silgen_name("GetProcessForPID")
-func GetProcessForPID(_ pid: pid_t, _ psn: UnsafeMutablePointer<ProcessSerialNumber>) -> OSStatus
+func GetProcessForPID(
+  _ processIdentifier: pid_t,
+  _ processSerialNumber: UnsafeMutablePointer<ProcessSerialNumber>
+) -> OSStatus
 
 // swift-format-ignore: AlwaysUseLowerCamelCase
 @_silgen_name("SameProcess")
 func SameProcess(
-  _ psn1: UnsafePointer<ProcessSerialNumber>,
-  _ psn2: UnsafePointer<ProcessSerialNumber>,
-  _ result: UnsafeMutablePointer<DarwinBoolean>
+  _ firstProcessSerialNumber: UnsafePointer<ProcessSerialNumber>,
+  _ secondProcessSerialNumber: UnsafePointer<ProcessSerialNumber>,
+  _ isSameProcess: UnsafeMutablePointer<DarwinBoolean>
 ) -> OSStatus
 
 @MainActor
@@ -53,22 +56,15 @@ private final class FocusChangeMonitor {
   private var continuation: AsyncStream<FocusChange>.Continuation?
 
   init() {
-    self.activationObservationTask = Task { [weak self] in
-      for await notification in NSWorkspace.shared.notificationCenter.notifications(
-        named: NSWorkspace.didActivateApplicationNotification
-      ) {
-        guard let self else {
-          break
-        }
-
-        guard
-          let application = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-        else {
-          continue
-        }
-
-        handleActivation(of: application)
+    self.activationObservationTask = NSWorkspace.shared.notificationCenter.observe(
+      NSWorkspace.didActivateApplicationNotification,
+      for: self
+    ) { focusChangeMonitor, notification in
+      guard let application = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
+        return
       }
+
+      focusChangeMonitor.handleActivation(of: application)
     }
 
     if let application = NSWorkspace.shared.frontmostApplication {
@@ -129,7 +125,7 @@ private final class FocusChangeMonitor {
       return
     }
 
-    addObserver(for: processIdentifier)
+    addAXObserver(for: processIdentifier)
   }
 
   private func handleLaunchFinished(of processIdentifier: pid_t) {
@@ -147,7 +143,7 @@ private final class FocusChangeMonitor {
     }
 
     continuation?.yield(FocusChange(processIdentifier: processIdentifier, windowID: nil))
-    addObserver(for: processIdentifier)
+    addAXObserver(for: processIdentifier)
   }
 
   private func handleLaunchTimeout(of processIdentifier: pid_t) {
@@ -160,10 +156,10 @@ private final class FocusChangeMonitor {
       return
     }
 
-    addObserver(for: processIdentifier)
+    addAXObserver(for: processIdentifier)
   }
 
-  private func addObserver(for processIdentifier: pid_t) {
+  private func addAXObserver(for processIdentifier: pid_t) {
     stopObserving()
 
     let applicationElement = AXUIElementCreateApplication(processIdentifier)
@@ -172,20 +168,24 @@ private final class FocusChangeMonitor {
 
     let createResult = AXObserverCreate(
       processIdentifier,
-      { _, element, _, refcon in
+      { _, windowElement, _, refcon in
         guard let refcon else {
           return
         }
 
         MainActor.assumeIsolated {
-          Unmanaged<FocusChangeMonitor>.fromOpaque(refcon).takeUnretainedValue().handleFocusedWindowChange(element)
+          Unmanaged<FocusChangeMonitor>.fromOpaque(refcon).takeUnretainedValue().handleFocusedWindowChange(
+            windowElement
+          )
         }
       },
       &axObserver
     )
 
     guard createResult == .success, let axObserver else {
-      Log.error("Failed to create observer for PID \(processIdentifier): \(createResult.localizedDescription)")
+      Log.error(
+        "Failed to create AX observer for process identifier \(processIdentifier): \(createResult.localizedDescription)"
+      )
       return
     }
 
@@ -198,7 +198,7 @@ private final class FocusChangeMonitor {
 
     guard addNotificationResult == .success else {
       Log.error(
-        "Failed to observe focused window changes for PID \(processIdentifier): \(addNotificationResult.localizedDescription)"
+        "Failed to observe focused window changes for process identifier \(processIdentifier): \(addNotificationResult.localizedDescription)"
       )
       return
     }
@@ -283,13 +283,13 @@ private struct WindowFocusPerformer: Sendable {
   }
 
   @concurrent
-  func focusWindow(at point: CGPoint, shouldFocus: @MainActor @Sendable (pid_t, CGWindowID) -> Bool) async {
-    var targetPSN = ProcessSerialNumber()
+  func focusWindow(at location: CGPoint, shouldFocus: @MainActor @Sendable (pid_t, CGWindowID) -> Bool) async {
+    var targetProcessSerialNumber = ProcessSerialNumber()
 
     guard
-      let (targetWindowID, targetPID) = skyLightFramework.findWindow(at: point),
+      let (targetWindowID, targetProcessIdentifier) = skyLightFramework.findWindow(at: location),
       isFocusableWindow(targetWindowID),
-      GetProcessForPID(targetPID, &targetPSN) == noErr
+      GetProcessForPID(targetProcessIdentifier, &targetProcessSerialNumber) == noErr
     else {
       return
     }
@@ -297,14 +297,14 @@ private struct WindowFocusPerformer: Sendable {
     var focusedWindow: (windowID: CGWindowID, processSerialNumber: ProcessSerialNumber)?
     var isSameProcess: DarwinBoolean = false
 
-    if var focusedPSN = skyLightFramework.frontProcess,
-      SameProcess(&targetPSN, &focusedPSN, &isSameProcess) == noErr,
+    if var focusedProcessSerialNumber = skyLightFramework.frontProcess,
+      SameProcess(&targetProcessSerialNumber, &focusedProcessSerialNumber, &isSameProcess) == noErr,
       isSameProcess.boolValue
     {
       let focusedWindowID: CGWindowID?
 
       do {
-        focusedWindowID = try AXUIElementCreateApplication(targetPID)
+        focusedWindowID = try AXUIElementCreateApplication(targetProcessIdentifier)
           .value(for: .focusedWindow, as: AXUIElement.self)
           .windowID()
 
@@ -313,7 +313,9 @@ private struct WindowFocusPerformer: Sendable {
 
       } catch {
         focusedWindowID = nil
-        Log.error("Failed to retrieve focused window for PID \(targetPID): \(error.localizedDescription)")
+        Log.error(
+          "Failed to retrieve focused window for process identifier \(targetProcessIdentifier): \(error.localizedDescription)"
+        )
       }
 
       if let focusedWindowID {
@@ -324,11 +326,11 @@ private struct WindowFocusPerformer: Sendable {
           return
         }
 
-        focusedWindow = (focusedWindowID, focusedPSN)
+        focusedWindow = (focusedWindowID, focusedProcessSerialNumber)
       }
     }
 
-    let targetApplication = NSRunningApplication(processIdentifier: targetPID)
+    let targetApplication = NSRunningApplication(processIdentifier: targetProcessIdentifier)
 
     guard
       !Task.isCancelled,
@@ -341,7 +343,7 @@ private struct WindowFocusPerformer: Sendable {
       return
     }
 
-    guard await shouldFocus(targetPID, targetWindowID) else {
+    guard await shouldFocus(targetProcessIdentifier, targetWindowID) else {
       return
     }
 
@@ -355,20 +357,30 @@ private struct WindowFocusPerformer: Sendable {
         try? await Task.sleep(for: .milliseconds(10))
       }
 
-      skyLightFramework.postEvent(.focusTransition(windowID: targetWindowID, type: .becomeKey), to: targetPSN)
+      skyLightFramework.postEvent(
+        .focusTransition(windowID: targetWindowID, type: .becomeKey),
+        to: targetProcessSerialNumber
+      )
     }
 
     guard
-      skyLightFramework.setFrontProcess(targetPSN, windowID: targetWindowID, options: .userGenerated) == .success,
+      skyLightFramework.setFrontProcess(
+        targetProcessSerialNumber,
+        windowID: targetWindowID,
+        options: .userGenerated
+      ) == .success,
       skyLightFramework.postEvent(
         .simulatedClick(windowID: targetWindowID, type: .leftMouseDown),
-        to: targetPSN
+        to: targetProcessSerialNumber
       ) == .success
     else {
       return
     }
 
-    skyLightFramework.postEvent(.simulatedClick(windowID: targetWindowID, type: .leftMouseUp), to: targetPSN)
+    skyLightFramework.postEvent(
+      .simulatedClick(windowID: targetWindowID, type: .leftMouseUp),
+      to: targetProcessSerialNumber
+    )
   }
 
   private func isSuspendingWindow(_ windowInfo: WindowInfo) -> Bool {
@@ -432,38 +444,129 @@ private struct WindowFocusPerformer: Sendable {
 }
 
 @MainActor
-private final class FocusManager {
-  private struct FocusedTarget {
-    let processIdentifier: pid_t
-    let windowID: CGWindowID
-    let time: ContinuousClock.Instant
+private final class FocusManager: AgentController {
+  private struct HoverState {
+    private struct FocusedTarget {
+      let processIdentifier: pid_t
+      let windowID: CGWindowID
+      let time: ContinuousClock.Instant
+    }
+
+    let hoverDelay: Duration
+    let crossDisplayHoverDelay: Duration
+    let focusChangeGracePeriod: Duration
+
+    var focusDeadline: ContinuousClock.Instant? {
+      pendingFocusDelay.map { lastMouseMoveTime + $0 }
+    }
+
+    private let jitterThresholdSquared: CGFloat
+    private var lastMouseDisplayIndex: Int?
+    private var lastMouseLocation: CGPoint = .zero
+    private var lastMouseMoveTime: ContinuousClock.Instant = .now
+    private var hasPendingDisplayCrossing = false
+    private var pendingFocusDelay: Duration?
+    private var lastExternalFocusChangeTime: ContinuousClock.Instant?
+    private var lastFocusedTarget: FocusedTarget?
+
+    init(
+      hoverDelay: Duration,
+      crossDisplayHoverDelay: Duration,
+      focusChangeGracePeriod: Duration,
+      jitterThreshold: Int
+    ) {
+      self.hoverDelay = hoverDelay
+      self.crossDisplayHoverDelay = crossDisplayHoverDelay
+      self.focusChangeGracePeriod = focusChangeGracePeriod
+      self.jitterThresholdSquared = CGFloat(jitterThreshold * jitterThreshold)
+    }
+
+    func isInFocusChangeGracePeriod(at now: ContinuousClock.Instant) -> Bool {
+      return lastExternalFocusChangeTime.map { now < $0 + focusChangeGracePeriod } ?? false
+    }
+
+    mutating func resetDisplayCrossingTracking() {
+      self.lastMouseDisplayIndex = nil
+      self.hasPendingDisplayCrossing = false
+    }
+
+    mutating func handleMouseMovement(
+      to location: CGPoint,
+      displayIndex: Int?,
+      isFocusEnabled: Bool,
+      at now: @autoclosure () -> ContinuousClock.Instant
+    ) -> Duration? {
+      if let displayIndex {
+        if isFocusEnabled, let lastMouseDisplayIndex, displayIndex != lastMouseDisplayIndex {
+          self.hasPendingDisplayCrossing = true
+        }
+
+        self.lastMouseDisplayIndex = displayIndex
+      }
+
+      guard isFocusEnabled, location.squaredDistance(to: lastMouseLocation) > jitterThresholdSquared else {
+        return nil
+      }
+
+      self.lastMouseLocation = location
+      self.lastMouseMoveTime = now()
+
+      guard hasPendingDisplayCrossing || pendingFocusDelay == nil else {
+        return nil
+      }
+
+      self.pendingFocusDelay = hasPendingDisplayCrossing ? crossDisplayHoverDelay : hoverDelay
+      self.hasPendingDisplayCrossing = false
+
+      return pendingFocusDelay
+    }
+
+    mutating func handleFocusChange(_ focusChange: FocusChangeMonitor.FocusChange, at now: ContinuousClock.Instant) {
+      if let lastFocusedTarget, now < lastFocusedTarget.time + focusChangeGracePeriod {
+        let isOwnFocusChange =
+          focusChange.windowID.map { $0 == lastFocusedTarget.windowID }
+          ?? (focusChange.processIdentifier == lastFocusedTarget.processIdentifier)
+
+        guard !isOwnFocusChange else {
+          return
+        }
+      }
+
+      self.lastExternalFocusChangeTime = now
+    }
+
+    mutating func recordFocusedTarget(
+      processIdentifier: pid_t,
+      windowID: CGWindowID,
+      at time: ContinuousClock.Instant
+    ) {
+      self.lastFocusedTarget = FocusedTarget(processIdentifier: processIdentifier, windowID: windowID, time: time)
+    }
+
+    mutating func takePendingFocus(at now: ContinuousClock.Instant) -> CGPoint? {
+      guard pendingFocusDelay.take() != nil, !isInFocusChangeGracePeriod(at: now) else {
+        return nil
+      }
+
+      return lastMouseLocation
+    }
+
+    mutating func cancelPendingFocus() {
+      self.pendingFocusDelay = nil
+      self.hasPendingDisplayCrossing = false
+    }
   }
 
-  private let startDate = Date.now
-  private let hoverDelay: Duration
-  private let crossDisplayHoverDelay: Duration
-  private let focusChangeGracePeriod: Duration
-  private let jitterThresholdSquared: CGFloat
   private let windowFocusPerformer: WindowFocusPerformer
   private let eventTap: EventTap
   private let focusChangeMonitor: FocusChangeMonitor
-  private let debounceTimer: any DispatchSourceTimer
+  private var debounceTimer: QueueTimer?
   private var observationTasks: [Task<Void, Never>] = []
   private var focusTask: Task<Void, Never>?
   private var isEnabled = true
   private var displayBounds: [CGRect] = []
-  private var cursorDisplayIndex: Int?
-  private var lastMouseLocation: CGPoint = .zero
-  private var lastMouseMoveTime: ContinuousClock.Instant = .now
   private var isCommandKeyPressed = false
-  private var hasPendingDisplayCrossing = false
-  private var pendingFocusDelay: Duration?
-  private var lastExternalFocusChangeTime: ContinuousClock.Instant?
-  private var lastFocusedTarget: FocusedTarget?
-
-  private var isInFocusChangeGracePeriod: Bool {
-    lastExternalFocusChangeTime.map { ContinuousClock.now < $0 + focusChangeGracePeriod } ?? false
-  }
+  private var hoverState: HoverState
 
   init(
     hoverDelay: Duration,
@@ -485,10 +588,12 @@ private final class FocusManager {
     )
     let skyLightFramework = try SkyLightFramework()
 
-    self.hoverDelay = hoverDelay
-    self.crossDisplayHoverDelay = crossDisplayHoverDelay
-    self.focusChangeGracePeriod = focusChangeGracePeriod
-    self.jitterThresholdSquared = CGFloat(jitterThreshold * jitterThreshold)
+    self.hoverState = HoverState(
+      hoverDelay: hoverDelay,
+      crossDisplayHoverDelay: crossDisplayHoverDelay,
+      focusChangeGracePeriod: focusChangeGracePeriod,
+      jitterThreshold: jitterThreshold
+    )
     self.windowFocusPerformer = WindowFocusPerformer(
       exemptBundleIdentifiers: exemptBundleIdentifiers,
       focusableFloatingWindows: focusableFloatingWindows,
@@ -496,35 +601,25 @@ private final class FocusManager {
     )
     self.eventTap = eventTap
     self.focusChangeMonitor = FocusChangeMonitor()
-    self.debounceTimer = DispatchSource.makeTimerSource(queue: .main)
+
+    self.debounceTimer = QueueTimer(dispatchQueue: .main) { [weak self] in
+      self?.handleDebounceTimerEvent()
+    }
 
     let focusChanges = focusChangeMonitor.focusChanges()
 
-    // Use separate `@MainActor` tasks instead of `withDiscardingTaskGroup` as nonisolated `group.addTask` bounces every
-    // event through the cooperative pool. `group.addTask { @MainActor [weak self] in }` hits a Swift 6.4 `-O -wmo`
-    // region-based isolation compiler bug.
     self.observationTasks = [
-      Task { [weak self] in
-        for await _ in NSWorkspace.shared.notificationCenter.notifications(
-          named: NSWorkspace.activeSpaceDidChangeNotification
-        ) {
-          guard let self else {
-            break
-          }
-
-          cancelPendingFocus()
-        }
+      NSWorkspace.shared.notificationCenter.observe(
+        NSWorkspace.activeSpaceDidChangeNotification,
+        for: self
+      ) { focusManager in
+        focusManager.cancelPendingFocus()
       },
-      Task { [weak self] in
-        for await _ in NotificationCenter.default.notifications(
-          named: NSApplication.didChangeScreenParametersNotification
-        ) {
-          guard let self else {
-            break
-          }
-
-          refreshDisplayBounds()
-        }
+      NotificationCenter.default.observe(
+        NSApplication.didChangeScreenParametersNotification,
+        for: self
+      ) { focusManager in
+        focusManager.refreshDisplayBounds()
       },
       Task { [weak self] in
         for await focusChange in focusChanges {
@@ -532,7 +627,7 @@ private final class FocusManager {
             break
           }
 
-          handleFocusChange(focusChange)
+          self.hoverState.handleFocusChange(focusChange, at: .now)
         }
       }
     ]
@@ -540,19 +635,14 @@ private final class FocusManager {
     refreshDisplayBounds()
 
     eventTap.eventObserver = { [weak self] event in
-      self?.handleCGEvent(event)
+      self?.handleEventTapEvent(event)
     }
 
     eventTap.interruptionHandler = { [weak self] in
       self?.updateCommandKeyState()
     }
 
-    debounceTimer.setEventHandler { [weak self] in
-      self?.handleTimerEvent()
-    }
-
     eventTap.isEnabled = true
-    debounceTimer.resume()
   }
 
   isolated deinit {
@@ -561,46 +651,49 @@ private final class FocusManager {
     }
 
     focusTask?.cancel()
-    debounceTimer.cancel()
   }
 
-  func toggleEnabled() {
-    self.isEnabled.toggle()
-
-    resetDisplayCrossingTracking()
-    updateEventTapState()
+  func handleCommand(_ command: ToggleAgentCommand) {
+    switch command {
+    case .toggle: toggleEnabled()
+    }
   }
 
-  func logDiagnosticReport() {
+  func diagnosticLines() -> [String] {
     let isScreenLocked = WindowFocusPerformer.isScreenLocked
 
     let suspendingWindows = windowFocusPerformer.suspendingWindowsOnScreen().map {
       "\($0.id) (\($0.ownerName ?? "<unknown>"))"
     }
 
-    Log.info(
-      """
-      Diagnostic report:
-        Started: \(startDate.formatted(.dateTime))
-        \(Permission.systemAndAppProtectionOverride.diagnosticLine)
-        \(Permission.inputMonitoring.diagnosticLine)
-        \(Permission.screenAndSystemAudioRecording.diagnosticLine)
-        Enabled: \(isEnabled)
-        Event tap active: \(eventTap.isActive)
-        Event tap Mach port valid: \(eventTap.isMachPortValid)
-        Suspended: \(isCommandKeyPressed || isScreenLocked || !suspendingWindows.isEmpty)
-          Command key pressed: \(isCommandKeyPressed)
-          Screen locked: \(isScreenLocked)
-          Suspending windows on screen: \(suspendingWindows.isEmpty ? "none" : suspendingWindows.joined(separator: ", "))
-        Focus pending: \(pendingFocusDelay != nil)
-        Focus change grace period active: \(isInFocusChangeGracePeriod)
-        Hover delay: \(hoverDelay)
-        Cross-display hover delay: \(crossDisplayHoverDelay)
-        Focus change grace period: \(focusChangeGracePeriod)
-        Exempt bundle IDs: \(windowFocusPerformer.exemptBundleIdentifiers.sorted().joined(separator: ", "))
-        Focusable floating windows: \(windowFocusPerformer.focusableFloatingWindows.map { "\($0.bundleIdentifier) \"\($0.title)\"" }.sorted().joined(separator: ", "))
-      """
-    )
+    return
+      [
+        Permission.systemAndAppProtectionOverride.diagnosticLine,
+        Permission.inputMonitoring.diagnosticLine,
+        Permission.screenAndSystemAudioRecording.diagnosticLine,
+        "Enabled: \(isEnabled)"
+      ]
+      + eventTap.diagnosticLines
+      + [
+        "Suspended: \(isCommandKeyPressed || isScreenLocked || !suspendingWindows.isEmpty)",
+        "  Command key pressed: \(isCommandKeyPressed)",
+        "  Screen locked: \(isScreenLocked)",
+        "  Suspending windows on screen: \(suspendingWindows.isEmpty ? "none" : suspendingWindows.joined(separator: ", "))",
+        "Focus pending: \(hoverState.focusDeadline != nil)",
+        "Focus change grace period active: \(hoverState.isInFocusChangeGracePeriod(at: .now))",
+        "Hover delay: \(hoverState.hoverDelay)",
+        "Cross-display hover delay: \(hoverState.crossDisplayHoverDelay)",
+        "Focus change grace period: \(hoverState.focusChangeGracePeriod)",
+        "Exempt bundle identifiers: \(windowFocusPerformer.exemptBundleIdentifiers.sorted().joined(separator: ", "))",
+        "Focusable floating windows: \(windowFocusPerformer.focusableFloatingWindows.map { "\($0.bundleIdentifier) \"\($0.title)\"" }.sorted().joined(separator: ", "))"
+      ]
+  }
+
+  private func toggleEnabled() {
+    self.isEnabled.toggle()
+    self.hoverState.resetDisplayCrossingTracking()
+
+    updateEventTapState()
   }
 
   private func updateEventTapState() {
@@ -613,7 +706,7 @@ private final class FocusManager {
   }
 
   private func refreshDisplayBounds() {
-    resetDisplayCrossingTracking()
+    self.hoverState.resetDisplayCrossingTracking()
 
     var displayCount: UInt32 = 0
 
@@ -632,53 +725,19 @@ private final class FocusManager {
     self.displayBounds = displayIDs.prefix(Int(displayCount)).map(CGDisplayBounds)
   }
 
-  private func updateCursorDisplayIndex(for location: CGPoint) -> Bool {
-    guard let displayIndex = displayBounds.firstIndex(where: { $0.contains(location) }) else {
-      return false
-    }
-
-    let didCrossDisplay = cursorDisplayIndex != nil && displayIndex != cursorDisplayIndex
-
-    self.cursorDisplayIndex = displayIndex
-
-    return didCrossDisplay
-  }
-
-  private func resetDisplayCrossingTracking() {
-    self.cursorDisplayIndex = nil
-    self.hasPendingDisplayCrossing = false
-  }
-
-  private func handleCGEvent(_ event: CGEvent) {
+  private func handleEventTapEvent(_ event: CGEvent) {
     switch event.type {
     case .mouseMoved:
-      let didCrossDisplay = updateCursorDisplayIndex(for: event.location)
+      let location = event.location
+      let delay = hoverState.handleMouseMovement(
+        to: location,
+        displayIndex: displayBounds.firstIndex { $0.contains(location) },
+        isFocusEnabled: isEnabled && !isCommandKeyPressed,
+        at: .now
+      )
 
-      guard isEnabled, !isCommandKeyPressed else {
-        break
-      }
-
-      if didCrossDisplay {
-        self.hasPendingDisplayCrossing = true
-      }
-
-      guard event.location.squaredDistance(to: lastMouseLocation) > jitterThresholdSquared else {
-        break
-      }
-
-      self.lastMouseLocation = event.location
-      self.lastMouseMoveTime = .now
-
-      let isDisplayCrossing = hasPendingDisplayCrossing
-
-      self.hasPendingDisplayCrossing = false
-
-      if isDisplayCrossing {
-        self.pendingFocusDelay = crossDisplayHoverDelay
-        scheduleDebounceTimer(after: crossDisplayHoverDelay)
-      } else if pendingFocusDelay == nil {
-        self.pendingFocusDelay = hoverDelay
-        scheduleDebounceTimer(after: hoverDelay)
+      if let delay {
+        scheduleDebounceTimer(after: delay)
       }
 
     case .leftMouseDragged, .rightMouseDragged:
@@ -696,28 +755,8 @@ private final class FocusManager {
     }
   }
 
-  private func handleFocusChange(_ focusChange: FocusChangeMonitor.FocusChange) {
-    let now = ContinuousClock.now
-
-    if let lastFocusedTarget, now < lastFocusedTarget.time + focusChangeGracePeriod {
-      let isOwnFocusChange =
-        focusChange.windowID.map { $0 == lastFocusedTarget.windowID }
-        ?? (focusChange.processIdentifier == lastFocusedTarget.processIdentifier)
-
-      guard !isOwnFocusChange else {
-        return
-      }
-    }
-
-    self.lastExternalFocusChangeTime = now
-  }
-
-  private func recordFocusedTarget(processIdentifier: pid_t, windowID: CGWindowID) {
-    self.lastFocusedTarget = FocusedTarget(processIdentifier: processIdentifier, windowID: windowID, time: .now)
-  }
-
-  private func handleTimerEvent() {
-    guard let pendingFocusDelay else {
+  private func handleDebounceTimerEvent() {
+    guard let deadline = hoverState.focusDeadline else {
       return
     }
 
@@ -727,54 +766,47 @@ private final class FocusManager {
     }
 
     let now = ContinuousClock.now
-    let focusDeadline = lastMouseMoveTime + pendingFocusDelay
 
-    guard now >= focusDeadline else {
-      scheduleDebounceTimer(after: focusDeadline - now)
+    guard now >= deadline else {
+      scheduleDebounceTimer(after: deadline - now)
       return
     }
 
-    self.pendingFocusDelay = nil
-
-    if isInFocusChangeGracePeriod {
+    guard let location = hoverState.takePendingFocus(at: now) else {
       return
     }
 
     focusTask?.cancel()
-    self.focusTask = Task { [weak self, windowFocusPerformer, lastMouseLocation] in
-      await windowFocusPerformer.focusWindow(at: lastMouseLocation) { processIdentifier, windowID in
+    self.focusTask = Task { [weak self, windowFocusPerformer] in
+      await windowFocusPerformer.focusWindow(at: location) { processIdentifier, windowID in
         guard let self, !Task.isCancelled else {
           return false
         }
 
-        self.recordFocusedTarget(processIdentifier: processIdentifier, windowID: windowID)
+        self.hoverState.recordFocusedTarget(processIdentifier: processIdentifier, windowID: windowID, at: .now)
         return true
       }
     }
   }
 
   private func scheduleDebounceTimer(after delay: Duration) {
-    debounceTimer.schedule(deadline: .now() + delay.dispatchTimeInterval)
+    self.debounceTimer?.schedule(after: delay)
   }
 
   private func cancelPendingFocus() {
     focusTask?.cancel()
 
     self.focusTask = nil
-    self.pendingFocusDelay = nil
-    self.hasPendingDisplayCrossing = false
+    self.hoverState.cancelPendingFocus()
   }
 }
 
-@MainActor
-private final class AppDelegate: NSObject, AgentDelegate {
-  private var focusManager: FocusManager?
-
-  func applicationDidFinishLaunching(_ notification: Notification) {
-    AXUIElement.setGlobalMessagingTimeout(seconds: 0.5)
-
-    do {
-      self.focusManager = try FocusManager(
+@main
+enum FocusFollowsMouse {
+  static func main() {
+    Agent.run(subsystem: Configuration.subsystem, activationPolicy: .prohibited) {
+      AXUIElement.setGlobalMessagingTimeout(seconds: 0.5)
+      return try FocusManager(
         hoverDelay: Configuration.hoverDelay,
         crossDisplayHoverDelay: Configuration.crossDisplayHoverDelay,
         focusChangeGracePeriod: Configuration.focusChangeGracePeriod,
@@ -782,36 +814,6 @@ private final class AppDelegate: NSObject, AgentDelegate {
         exemptBundleIdentifiers: Configuration.exemptBundleIdentifiers,
         focusableFloatingWindows: Configuration.focusableFloatingWindows
       )
-    } catch {
-      Log.error(error.localizedDescription)
-      exit(EXIT_FAILURE)
-    }
-  }
-
-  func applicationWillTerminate(_ notification: Notification) {
-    self.focusManager = nil
-  }
-
-  func handleIPCCommand(_ ipcCommand: IPCCommand) {
-    switch ipcCommand {
-    case .toggle: focusManager?.toggleEnabled()
-    case .printLog: focusManager?.logDiagnosticReport()
-    case .quit: NSApplication.shared.terminate(nil)
-    }
-  }
-}
-
-private enum IPCCommand: String, AgentIPCCommand {
-  case toggle
-  case printLog = "print-log"
-  case quit
-}
-
-@main
-enum FocusFollowsMouse {
-  static func main() {
-    Agent.run(subsystem: Configuration.subsystem, activationPolicy: .prohibited) {
-      AppDelegate()
     }
   }
 }

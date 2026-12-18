@@ -1,14 +1,13 @@
-// Shared: CGPoint CommandLineOptions Comparable DisplaySpaces EventTap Log NSAttributedString NSScreen Permission
-// Shared: SingleInstanceLock SkyLightFramework
+// Shared: CGPoint CommandLineOptions Comparable DisplaySpaces DistributedIPC EventTap Log NotificationCenter
+// Shared: NSAttributedString NSScreen Permission SingleInstanceLock SkyLightFramework
 
 import ScreenCaptureKit
-import System
 
 private enum Configuration {
   static let subsystem = "industries.britown.MeasurePixels"
   static let singleModeScreenOverlayColor: NSColor = .black.withAlphaComponent(0.1)
   static let measurementLineColor: NSColor = .systemRed
-  static let measurementAreaColor: NSColor = .systemRed.withAlphaComponent(0.15)
+  static let regionMeasurementAreaColor: NSColor = .systemRed.withAlphaComponent(0.15)
   static let spanMeasurementLineEndCapLength: CGFloat? = 3.0
   static let labelForegroundColor: NSColor = .white
   static let labelBackgroundColor: NSColor = .systemRed
@@ -38,7 +37,7 @@ private extension NSCursor {
       return nil
     }
 
-    return NSCursor(image: image, hotSpot: NSPoint(x: hotSpotX, y: hotSpotY))
+    return NSCursor(image: image, hotSpot: CGPoint(x: hotSpotX, y: hotSpotY))
   }
 }
 
@@ -105,7 +104,7 @@ private struct RegionMeasurement: Equatable {
     ).integral
   }
 
-  // `rect` rounds outward to integral points, so a click without dragging at a fractional coordinate yields 1 × 1
+  // `rect` rounds outward to integral points, so a mouse press without dragging at a fractional coordinate yields 1 × 1
   // rather than 0 × 0.
   var isSinglePoint: Bool { rect.width <= 1 && rect.height <= 1 }
   var formattedString: String { "\(rect.width.compactString) × \(rect.height.compactString)" }
@@ -273,42 +272,28 @@ private enum EdgeDetector {
         let clampedPixelY = targetPixelY.clamped(to: 0...max(0, screenCapture.height - pixelsPerPoint))
         let rowStartBufferIndex = clampedPixelY * screenCapture.pixelsPerRow
 
-        var leadingPixelX = clampedPixelX
-        var previousPixelX = clampedPixelX
-
-        for searchPixelX in stride(from: clampedPixelX - 1, through: 0, by: -1) {
-          if pixelBuffer.hasRGBDifference(
-            startingAt: rowStartBufferIndex + previousPixelX,
-            and: rowStartBufferIndex + searchPixelX,
-            length: pixelsPerPoint,
-            stride: screenCapture.pixelsPerRow,
-            exceeding: rgbDifferenceThreshold
-          ) {
-            break
-          }
-
-          previousPixelX = searchPixelX
-          leadingPixelX = searchPixelX
-        }
-
-        previousPixelX = clampedPixelX
-
-        var trailingPixelX = clampedPixelX
-
-        for searchPixelX in stride(from: clampedPixelX + 1, to: screenCapture.width, by: 1) {
-          if pixelBuffer.hasRGBDifference(
-            startingAt: rowStartBufferIndex + previousPixelX,
-            and: rowStartBufferIndex + searchPixelX,
-            length: pixelsPerPoint,
-            stride: screenCapture.pixelsPerRow,
-            exceeding: rgbDifferenceThreshold
-          ) {
-            break
-          }
-
-          previousPixelX = searchPixelX
-          trailingPixelX = searchPixelX
-        }
+        let leadingPixelX = lastPixelPositionBeforeEdge(
+          in: pixelBuffer,
+          baseIndex: rowStartBufferIndex,
+          from: clampedPixelX,
+          through: 0,
+          step: -1,
+          positionStride: 1,
+          comparisonLength: pixelsPerPoint,
+          comparisonStride: screenCapture.pixelsPerRow,
+          rgbDifferenceThreshold: rgbDifferenceThreshold
+        )
+        let trailingPixelX = lastPixelPositionBeforeEdge(
+          in: pixelBuffer,
+          baseIndex: rowStartBufferIndex,
+          from: clampedPixelX,
+          through: screenCapture.width - 1,
+          step: 1,
+          positionStride: 1,
+          comparisonLength: pixelsPerPoint,
+          comparisonStride: screenCapture.pixelsPerRow,
+          rgbDifferenceThreshold: rgbDifferenceThreshold
+        )
 
         let leadingPointX = CGFloat(leadingPixelX) / screenCapture.scaleFactor
         let trailingPointX = CGFloat(trailingPixelX + 1) / screenCapture.scaleFactor
@@ -329,42 +314,28 @@ private enum EdgeDetector {
         let clampedPixelY = targetPixelY.clamped(to: 0...max(0, screenCapture.height - 1))
         let columnStartBufferIndex = clampedPixelX
 
-        var topPixelY = clampedPixelY
-        var previousPixelY = clampedPixelY
-
-        for searchPixelY in stride(from: clampedPixelY - 1, through: 0, by: -1) {
-          if pixelBuffer.hasRGBDifference(
-            startingAt: previousPixelY * screenCapture.pixelsPerRow + columnStartBufferIndex,
-            and: searchPixelY * screenCapture.pixelsPerRow + columnStartBufferIndex,
-            length: pixelsPerPoint,
-            stride: 1,
-            exceeding: rgbDifferenceThreshold
-          ) {
-            break
-          }
-
-          previousPixelY = searchPixelY
-          topPixelY = searchPixelY
-        }
-
-        previousPixelY = clampedPixelY
-
-        var bottomPixelY = clampedPixelY
-
-        for searchPixelY in stride(from: clampedPixelY + 1, to: screenCapture.height, by: 1) {
-          if pixelBuffer.hasRGBDifference(
-            startingAt: previousPixelY * screenCapture.pixelsPerRow + columnStartBufferIndex,
-            and: searchPixelY * screenCapture.pixelsPerRow + columnStartBufferIndex,
-            length: pixelsPerPoint,
-            stride: 1,
-            exceeding: rgbDifferenceThreshold
-          ) {
-            break
-          }
-
-          previousPixelY = searchPixelY
-          bottomPixelY = searchPixelY
-        }
+        let topPixelY = lastPixelPositionBeforeEdge(
+          in: pixelBuffer,
+          baseIndex: columnStartBufferIndex,
+          from: clampedPixelY,
+          through: 0,
+          step: -1,
+          positionStride: screenCapture.pixelsPerRow,
+          comparisonLength: pixelsPerPoint,
+          comparisonStride: 1,
+          rgbDifferenceThreshold: rgbDifferenceThreshold
+        )
+        let bottomPixelY = lastPixelPositionBeforeEdge(
+          in: pixelBuffer,
+          baseIndex: columnStartBufferIndex,
+          from: clampedPixelY,
+          through: screenCapture.height - 1,
+          step: 1,
+          positionStride: screenCapture.pixelsPerRow,
+          comparisonLength: pixelsPerPoint,
+          comparisonStride: 1,
+          rgbDifferenceThreshold: rgbDifferenceThreshold
+        )
 
         let topPointY = CGFloat(screenCapture.height - topPixelY) / screenCapture.scaleFactor
         let bottomPointY = CGFloat(screenCapture.height - bottomPixelY - 1) / screenCapture.scaleFactor
@@ -377,17 +348,47 @@ private enum EdgeDetector {
       }
     }
   }
+
+  private static func lastPixelPositionBeforeEdge(
+    in pixelBuffer: UnsafeBufferPointer<BGRAPixel>,
+    baseIndex: Int,
+    from startPosition: Int,
+    through limitPosition: Int,
+    step: Int,
+    positionStride: Int,
+    comparisonLength: Int,
+    comparisonStride: Int,
+    rgbDifferenceThreshold: Int
+  ) -> Int {
+    var lastPosition = startPosition
+
+    for searchPosition in stride(from: startPosition + step, through: limitPosition, by: step) {
+      if pixelBuffer.hasRGBDifference(
+        startingAt: baseIndex + lastPosition * positionStride,
+        and: baseIndex + searchPosition * positionStride,
+        length: comparisonLength,
+        stride: comparisonStride,
+        exceeding: rgbDifferenceThreshold
+      ) {
+        break
+      }
+
+      lastPosition = searchPosition
+    }
+
+    return lastPosition
+  }
 }
 
 private enum ScreenCaptureService {
   enum Error: Swift.Error, LocalizedError {
     case displayNotFound(CGDirectDisplayID)
-    case missingSdrImage
+    case missingSDRImage
 
     var errorDescription: String? {
       switch self {
       case .displayNotFound(let displayID): "Display \(displayID) not found in shareable content."
-      case .missingSdrImage: "Captured screenshot is missing SDR image representation."
+      case .missingSDRImage: "Captured screenshot is missing SDR image representation."
       }
     }
   }
@@ -418,7 +419,7 @@ private enum ScreenCaptureService {
     )
 
     guard let image = screenshot.sdrImage else {
-      throw Error.missingSdrImage
+      throw Error.missingSDRImage
     }
 
     return try ScreenCapture(image: image, scaleFactor: scaleFactor)
@@ -434,7 +435,7 @@ private protocol MeasurementViewDelegate: AnyObject {
   func measurementView(_ view: MeasurementView, didMoveMouseTo locationInWindow: CGPoint)
   func measurementView(_ view: MeasurementView, didPressMouseAt locationInWindow: CGPoint)
   func measurementView(_ view: MeasurementView, didReleaseMouseAt locationInWindow: CGPoint)
-  func measurementView(_ view: MeasurementView, didChangeModifierFlags flags: NSEvent.ModifierFlags)
+  func measurementView(_ view: MeasurementView, didChangeModifierFlags modifierFlags: NSEvent.ModifierFlags)
   func measurementViewDidCancel(_ view: MeasurementView)
   func measurementViewDidRequestUndo(_ view: MeasurementView)
   func measurementViewDidRequestRedo(_ view: MeasurementView)
@@ -456,21 +457,14 @@ private final class MeasurementView: NSView {
     private let preferredPosition: Position
     private let margin: CGFloat
 
-    init(
-      text: String,
-      anchor: CGPoint,
-      preferredPosition: Position,
-      margin: CGFloat,
-      padding: (horizontal: CGFloat, vertical: CGFloat),
-      attributes: [NSAttributedString.Key: Any]
-    ) {
-      let attributedString = NSAttributedString(string: text, attributes: attributes)
+    init(text: String, anchor: CGPoint, preferredPosition: Position, style: MeasurementStyle) {
+      let attributedString = NSAttributedString(string: text, attributes: style.labelAttributes)
 
       self.attributedString = attributedString
-      self.size = attributedString.size(withPadding: padding)
+      self.size = attributedString.size(withPadding: style.labelPadding)
       self.anchor = anchor
       self.preferredPosition = preferredPosition
-      self.margin = margin
+      self.margin = style.labelMargin
     }
 
     func rect(within bounds: CGRect) -> CGRect {
@@ -527,16 +521,12 @@ private final class MeasurementView: NSView {
 
   weak var delegate: any MeasurementViewDelegate?
 
-  var measurements: [Measurement] = [] {
-    didSet {
-      self.needsDisplay = true
-    }
-  }
-
   override var acceptsFirstResponder: Bool { true }
 
   private let measurementStyle: MeasurementStyle
   private var trackingArea: NSTrackingArea?
+  private var committedMeasurements: [Measurement] = []
+  private var activeMeasurement: Measurement?
 
   init(style measurementStyle: MeasurementStyle, frame frameRect: CGRect = .zero) {
     self.measurementStyle = measurementStyle
@@ -637,11 +627,29 @@ private final class MeasurementView: NSView {
       return
     }
 
-    for measurement in measurements {
-      switch measurement {
-      case .region(let measurement): drawRegionMeasurement(measurement, in: context)
-      case .span(let measurement): drawSpanMeasurement(measurement, in: context)
-      }
+    for measurement in committedMeasurements {
+      drawMeasurement(measurement, in: context)
+    }
+
+    if let activeMeasurement {
+      drawMeasurement(activeMeasurement, in: context)
+    }
+  }
+
+  func updateMeasurements(committed: [Measurement], active: Measurement?) {
+    guard active != activeMeasurement || committed != committedMeasurements else {
+      return
+    }
+
+    self.committedMeasurements = committed
+    self.activeMeasurement = active
+    self.needsDisplay = true
+  }
+
+  private func drawMeasurement(_ measurement: Measurement, in context: CGContext) {
+    switch measurement {
+    case .region(let measurement): drawRegionMeasurement(measurement, in: context)
+    case .span(let measurement): drawSpanMeasurement(measurement, in: context)
     }
   }
 
@@ -652,61 +660,49 @@ private final class MeasurementView: NSView {
       dx: min(0.5, measurementRect.width / 2),
       dy: min(0.5, measurementRect.height / 2)
     )
-    let cornerPoint = NSPoint(
+    let cornerPoint = CGPoint(
       x: measurement.horizontalDirection == .trailing ? insetMeasurementRect.minX : insetMeasurementRect.maxX,
       y: measurement.verticalDirection == .downward ? insetMeasurementRect.maxY : insetMeasurementRect.minY
     )
-    let horizontalLineEndPoint = NSPoint(
+    let horizontalLineEndPoint = CGPoint(
       x: measurement.horizontalDirection == .trailing ? measurementRect.maxX : measurementRect.minX,
       y: cornerPoint.y
     )
-    let verticalLineEndPoint = NSPoint(
+    let verticalLineEndPoint = CGPoint(
       x: cornerPoint.x,
       y: measurement.verticalDirection == .downward ? measurementRect.minY : measurementRect.maxY
     )
-    let horizontalLineMaskEndPoint = NSPoint(
+    let horizontalLineMaskEndPoint = CGPoint(
       x: horizontalLineEndPoint.x + (measurement.horizontalDirection == .trailing ? -0.5 : 0.5),
       y: horizontalLineEndPoint.y
     )
-    let verticalLineMaskEndPoint = NSPoint(
+    let verticalLineMaskEndPoint = CGPoint(
       x: verticalLineEndPoint.x,
       y: verticalLineEndPoint.y + (measurement.verticalDirection == .downward ? 0.5 : -0.5)
     )
 
     let maskPath = NSBezierPath()
 
-    measurementStyle.measurementAreaColor.setFill()
+    measurementStyle.regionMeasurementAreaColor.setFill()
     measurementRect.fill()
 
     maskPath.move(to: verticalLineMaskEndPoint)
     maskPath.line(to: cornerPoint)
     maskPath.line(to: horizontalLineMaskEndPoint)
 
-    context.withBlendMode(.destinationOut) {
-      NSColor.black.setStroke()
-      maskPath.lineWidth = 3.0
-      maskPath.lineCapStyle = .square
-      maskPath.lineJoinStyle = .miter
-      maskPath.stroke()
-    }
-
     let linePath = NSBezierPath()
     linePath.move(to: horizontalLineEndPoint)
     linePath.line(to: cornerPoint)
     linePath.line(to: verticalLineEndPoint)
 
-    measurementStyle.measurementLineColor.setStroke()
-    linePath.lineWidth = 1.0
-    linePath.stroke()
+    strokeMeasurementPath(linePath, mask: maskPath, in: context)
 
     drawLabel(
       Label(
         text: measurementRect.width.compactString,
         anchor: CGPoint(x: insetMeasurementRect.midX, y: cornerPoint.y),
         preferredPosition: measurement.verticalDirection == .downward ? .top : .bottom,
-        margin: measurementStyle.labelMargin,
-        padding: measurementStyle.labelPadding,
-        attributes: measurementStyle.labelAttributes
+        style: measurementStyle
       ),
       in: context
     )
@@ -715,28 +711,26 @@ private final class MeasurementView: NSView {
         text: measurementRect.height.compactString,
         anchor: CGPoint(x: cornerPoint.x, y: insetMeasurementRect.midY),
         preferredPosition: measurement.horizontalDirection == .trailing ? .leading : .trailing,
-        margin: measurementStyle.labelMargin,
-        padding: measurementStyle.labelPadding,
-        attributes: measurementStyle.labelAttributes
+        style: measurementStyle
       ),
       in: context
     )
   }
 
   private func drawSpanMeasurement(_ measurement: SpanMeasurement, in context: CGContext) {
-    let startPoint = NSPoint(
+    let startPoint = CGPoint(
       x: measurement.axis == .vertical ? measurement.startLocation.x + 0.5 : measurement.startLocation.x,
       y: measurement.axis == .horizontal ? measurement.startLocation.y + 0.5 : measurement.startLocation.y
     )
-    let endPoint = NSPoint(
+    let endPoint = CGPoint(
       x: measurement.axis == .vertical ? measurement.endLocation.x + 0.5 : measurement.endLocation.x,
       y: measurement.axis == .horizontal ? measurement.endLocation.y + 0.5 : measurement.endLocation.y
     )
-    let maskStartPoint = NSPoint(
+    let maskStartPoint = CGPoint(
       x: startPoint.x + (measurement.axis == .horizontal ? 0.5 : 0.0),
       y: startPoint.y + (measurement.axis == .vertical ? 0.5 : 0.0)
     )
-    let maskEndPoint = NSPoint(
+    let maskEndPoint = CGPoint(
       x: endPoint.x + (measurement.axis == .horizontal ? -0.5 : 0.0),
       y: endPoint.y + (measurement.axis == .vertical ? -0.5 : 0.0)
     )
@@ -759,15 +753,15 @@ private final class MeasurementView: NSView {
         let maskEndCapMinY = endCapMinY + 0.5
         let maskEndCapMaxY = endCapMaxY - 0.5
 
-        maskPath.move(to: NSPoint(x: leadingEndCapX, y: maskEndCapMinY))
-        maskPath.line(to: NSPoint(x: leadingEndCapX, y: maskEndCapMaxY))
-        maskPath.move(to: NSPoint(x: trailingEndCapX, y: maskEndCapMinY))
-        maskPath.line(to: NSPoint(x: trailingEndCapX, y: maskEndCapMaxY))
+        maskPath.move(to: CGPoint(x: leadingEndCapX, y: maskEndCapMinY))
+        maskPath.line(to: CGPoint(x: leadingEndCapX, y: maskEndCapMaxY))
+        maskPath.move(to: CGPoint(x: trailingEndCapX, y: maskEndCapMinY))
+        maskPath.line(to: CGPoint(x: trailingEndCapX, y: maskEndCapMaxY))
 
-        linePath.move(to: NSPoint(x: leadingEndCapX, y: endCapMinY))
-        linePath.line(to: NSPoint(x: leadingEndCapX, y: endCapMaxY))
-        linePath.move(to: NSPoint(x: trailingEndCapX, y: endCapMinY))
-        linePath.line(to: NSPoint(x: trailingEndCapX, y: endCapMaxY))
+        linePath.move(to: CGPoint(x: leadingEndCapX, y: endCapMinY))
+        linePath.line(to: CGPoint(x: leadingEndCapX, y: endCapMaxY))
+        linePath.move(to: CGPoint(x: trailingEndCapX, y: endCapMinY))
+        linePath.line(to: CGPoint(x: trailingEndCapX, y: endCapMaxY))
 
       case .vertical:
         let topEndCapY = endPoint.y - 0.5
@@ -777,40 +771,43 @@ private final class MeasurementView: NSView {
         let maskEndCapMinX = endCapMinX + 0.5
         let maskEndCapMaxX = endCapMaxX - 0.5
 
-        maskPath.move(to: NSPoint(x: maskEndCapMinX, y: bottomEndCapY))
-        maskPath.line(to: NSPoint(x: maskEndCapMaxX, y: bottomEndCapY))
-        maskPath.move(to: NSPoint(x: maskEndCapMinX, y: topEndCapY))
-        maskPath.line(to: NSPoint(x: maskEndCapMaxX, y: topEndCapY))
+        maskPath.move(to: CGPoint(x: maskEndCapMinX, y: bottomEndCapY))
+        maskPath.line(to: CGPoint(x: maskEndCapMaxX, y: bottomEndCapY))
+        maskPath.move(to: CGPoint(x: maskEndCapMinX, y: topEndCapY))
+        maskPath.line(to: CGPoint(x: maskEndCapMaxX, y: topEndCapY))
 
-        linePath.move(to: NSPoint(x: endCapMinX, y: bottomEndCapY))
-        linePath.line(to: NSPoint(x: endCapMaxX, y: bottomEndCapY))
-        linePath.move(to: NSPoint(x: endCapMinX, y: topEndCapY))
-        linePath.line(to: NSPoint(x: endCapMaxX, y: topEndCapY))
+        linePath.move(to: CGPoint(x: endCapMinX, y: bottomEndCapY))
+        linePath.line(to: CGPoint(x: endCapMaxX, y: bottomEndCapY))
+        linePath.move(to: CGPoint(x: endCapMinX, y: topEndCapY))
+        linePath.line(to: CGPoint(x: endCapMaxX, y: topEndCapY))
       }
     }
 
-    context.withBlendMode(.destinationOut) {
-      NSColor.black.setStroke()
-      maskPath.lineWidth = 3.0
-      maskPath.lineCapStyle = .square
-      maskPath.stroke()
-    }
-
-    measurementStyle.measurementLineColor.setStroke()
-    linePath.lineWidth = 1.0
-    linePath.stroke()
+    strokeMeasurementPath(linePath, mask: maskPath, in: context)
 
     drawLabel(
       Label(
         text: measurement.length.compactString,
         anchor: CGPoint(x: floor((startPoint.x + endPoint.x) / 2), y: floor((startPoint.y + endPoint.y) / 2)),
         preferredPosition: measurement.axis == .horizontal ? .bottom : .trailing,
-        margin: measurementStyle.labelMargin,
-        padding: measurementStyle.labelPadding,
-        attributes: measurementStyle.labelAttributes
+        style: measurementStyle
       ),
       in: context
     )
+  }
+
+  private func strokeMeasurementPath(_ linePath: NSBezierPath, mask maskPath: NSBezierPath, in context: CGContext) {
+    context.withBlendMode(.destinationOut) {
+      NSColor.black.setStroke()
+      maskPath.lineWidth = 3.0
+      maskPath.lineCapStyle = .square
+      maskPath.lineJoinStyle = .miter
+      maskPath.stroke()
+    }
+
+    measurementStyle.measurementLineColor.setStroke()
+    linePath.lineWidth = 1.0
+    linePath.stroke()
   }
 
   private func drawLabel(_ label: Label, in context: CGContext) {
@@ -826,20 +823,11 @@ private final class MeasurementView: NSView {
       maskPath.fill()
     }
 
-    let backgroundPath = NSBezierPath(
-      roundedRect: labelRect,
-      xRadius: measurementStyle.labelCornerRadius,
-      yRadius: measurementStyle.labelCornerRadius
-    )
-
-    measurementStyle.labelBackgroundColor.setFill()
-    backgroundPath.fill()
-
-    label.attributedString.draw(
-      at: CGPoint(
-        x: labelRect.minX + measurementStyle.labelPadding.horizontal,
-        y: labelRect.minY + measurementStyle.labelPadding.vertical
-      )
+    label.attributedString.drawPill(
+      in: labelRect,
+      backgroundColor: measurementStyle.labelBackgroundColor,
+      cornerRadius: measurementStyle.labelCornerRadius,
+      padding: measurementStyle.labelPadding
     )
   }
 }
@@ -852,7 +840,7 @@ private enum AppMode: String {
 private struct MeasurementStyle {
   let singleModeScreenOverlayColor: NSColor
   let measurementLineColor: NSColor
-  let measurementAreaColor: NSColor
+  let regionMeasurementAreaColor: NSColor
   let spanMeasurementLineEndCapLength: CGFloat?
   let labelBackgroundColor: NSColor
   let labelMargin: CGFloat
@@ -862,6 +850,158 @@ private struct MeasurementStyle {
 
   func screenOverlayColor(for appMode: AppMode) -> NSColor {
     return appMode == .single ? singleModeScreenOverlayColor : .clear
+  }
+}
+
+private struct MeasurementState {
+  private struct SpanSelection {
+    let axis: Axis
+    var measurement: SpanMeasurement?
+  }
+
+  var appMode: AppMode {
+    didSet {
+      if appMode == .single {
+        self.committedMeasurements.removeAll()
+        self.undoneMeasurements.removeAll()
+      }
+    }
+  }
+
+  private(set) var committedMeasurements: [Measurement] = []
+
+  var spanAxis: Axis? { spanSelection?.axis }
+  var shouldTerminateOnCancel: Bool { spanSelection == nil && regionMeasurement == nil }
+
+  var activeMeasurement: Measurement? {
+    if let spanSelection {
+      return spanSelection.measurement.map(Measurement.span)
+    }
+
+    return regionMeasurement.map(Measurement.region)
+  }
+
+  private var regionMeasurement: RegionMeasurement?
+  private var spanSelection: SpanSelection?
+  private var shouldCommitRegionMeasurementOnMouseRelease = false
+  private var undoneMeasurements: [Measurement] = []
+
+  init(appMode: AppMode) {
+    self.appMode = appMode
+  }
+
+  mutating func resetForDisplayChange() {
+    self.regionMeasurement = nil
+    self.spanSelection?.measurement = nil
+    self.shouldCommitRegionMeasurementOnMouseRelease = false
+    self.committedMeasurements.removeAll()
+    self.undoneMeasurements.removeAll()
+  }
+
+  mutating func transition(toSpanAxis spanAxis: Axis?, at mouseLocation: CGPoint?) {
+    if let spanAxis {
+      self.spanSelection = SpanSelection(axis: spanAxis, measurement: spanSelection?.measurement)
+    } else {
+      self.spanSelection = nil
+
+      // Resume the region measurement suspended while measuring a span, using the mouse's current location.
+      self.regionMeasurement = mouseLocation.flatMap { regionMeasurement?.extended(to: $0) }
+    }
+  }
+
+  mutating func updateSpanMeasurement(_ measurement: SpanMeasurement?) {
+    self.spanSelection?.measurement = measurement
+  }
+
+  mutating func extendRegionMeasurement(to location: CGPoint) {
+    self.regionMeasurement = regionMeasurement?.extended(to: location)
+  }
+
+  mutating func handleMousePressed(at location: CGPoint) -> Measurement? {
+    self.shouldCommitRegionMeasurementOnMouseRelease = false
+
+    if spanSelection != nil || regionMeasurement?.isSinglePoint == false {
+      return commitActiveMeasurement()
+    }
+
+    // Start or restart a region measurement so dragging extends it.
+    self.regionMeasurement = RegionMeasurement(startLocation: location, endLocation: location)
+    self.shouldCommitRegionMeasurementOnMouseRelease = true
+
+    return nil
+  }
+
+  mutating func handleMouseReleased(isPassthroughModeEnabled: Bool) -> Measurement? {
+    defer {
+      self.shouldCommitRegionMeasurementOnMouseRelease = false
+    }
+
+    // Only the mouse press that started the drag can commit the region measurement. Releasing it while in pass-through
+    // mode leaves the region measurement active.
+    guard shouldCommitRegionMeasurementOnMouseRelease, !isPassthroughModeEnabled, spanSelection == nil else {
+      return nil
+    }
+
+    return commitActiveMeasurement()
+  }
+
+  mutating func cancelRegionMeasurement() {
+    // A suspended region measurement is hidden while measuring a span, so cancelling it would have no visible effect.
+    if spanSelection == nil {
+      self.regionMeasurement = nil
+      self.shouldCommitRegionMeasurementOnMouseRelease = false
+    }
+  }
+
+  mutating func undo() {
+    guard appMode == .continuous, let measurement = committedMeasurements.popLast() else {
+      return
+    }
+
+    self.undoneMeasurements.append(measurement)
+  }
+
+  mutating func redo() {
+    guard appMode == .continuous, let measurement = undoneMeasurements.popLast() else {
+      return
+    }
+
+    self.committedMeasurements.append(measurement)
+  }
+
+  mutating func offsetMeasurements(dy: CGFloat) {
+    self.regionMeasurement = regionMeasurement?.offsetBy(dy: dy)
+    updateSpanMeasurement(spanSelection?.measurement?.offsetBy(dy: dy))
+    self.committedMeasurements = committedMeasurements.map { $0.offsetBy(dy: dy) }
+    self.undoneMeasurements = undoneMeasurements.map { $0.offsetBy(dy: dy) }
+  }
+
+  private mutating func commitActiveMeasurement() -> Measurement? {
+    guard let activeMeasurement else {
+      return nil
+    }
+
+    // A mouse press without dragging keeps the region measurement active for click-move-click measurements.
+    if case .region(let measurement) = activeMeasurement, measurement.isSinglePoint {
+      return nil
+    }
+
+    if appMode == .single {
+      return activeMeasurement
+    }
+
+    guard !committedMeasurements.contains(activeMeasurement) else {
+      return nil
+    }
+
+    self.committedMeasurements.append(activeMeasurement)
+    self.undoneMeasurements.removeAll()
+
+    if spanSelection == nil {
+      self.regionMeasurement = nil
+    }
+
+    return nil
   }
 }
 
@@ -879,65 +1019,9 @@ private final class MeasurementSession {
     }
   }
 
-  private enum MeasurementMode {
-    case region
-    case span(SpanMeasurementSession, suspendedRegionStartLocation: CGPoint?)
-  }
-
-  @MainActor
-  private final class SpanMeasurementSession {
-    enum ScreenCaptureState {
-      case capturing(Task<Void, Never>)
-      case captured(ScreenCapture)
-    }
-
-    var axis: Axis
-    private(set) var screenCaptureState: ScreenCaptureState?
-
-    init(axis: Axis) {
-      self.axis = axis
-    }
-
-    isolated deinit {
-      clearScreenCapture()
-    }
-
-    func startScreenCapture(
-      displayID: CGDirectDisplayID,
-      scaleFactor: CGFloat,
-      completionHandler: @escaping @MainActor (Result<Void, any Swift.Error>) -> Void
-    ) {
-      clearScreenCapture()
-      self.screenCaptureState = .capturing(
-        Task { [weak self] in
-          do {
-            let screenCapture = try await ScreenCaptureService.capture(displayID: displayID, scaleFactor: scaleFactor)
-
-            guard let self, !Task.isCancelled else {
-              return
-            }
-
-            self.screenCaptureState = .captured(screenCapture)
-
-            completionHandler(.success(()))
-          } catch {
-            guard !Task.isCancelled else {
-              return
-            }
-
-            completionHandler(.failure(error))
-          }
-        }
-      )
-    }
-
-    func clearScreenCapture() {
-      if case .capturing(let task) = screenCaptureState {
-        task.cancel()
-      }
-
-      self.screenCaptureState = nil
-    }
+  private enum ScreenCaptureState {
+    case capturing(Task<Void, Never>)
+    case captured(ScreenCapture)
   }
 
   private let measurementStyle: MeasurementStyle
@@ -946,7 +1030,6 @@ private final class MeasurementSession {
   private let overlayWindow: OverlayWindow
   private let skyLightFramework: SkyLightFramework
   private let eventTap: EventTap
-  private var appMode: AppMode
   private var displayID: CGDirectDisplayID
   private var currentSpaceID: SpaceID
   // In overlay window coordinates (Cocoa, bottom-left origin); matches `screen.localVisibleFrame` because the overlay
@@ -954,36 +1037,31 @@ private final class MeasurementSession {
   private var localVisibleFrameMaxY: CGFloat
   private var observationTasks: [Task<Void, Never>] = []
   private var otherApplicationMouseEventMonitor: Any?
-  private var measurementMode: MeasurementMode = .region
   private var isPassthroughModeEnabled = false
-  private var shouldCommitRegionMeasurementOnMouseUp = false
   private var lastMouseLocation: CGPoint?
+  private var screenCaptureState: ScreenCaptureState?
 
-  private var activeMeasurement: Measurement? {
+  private var measurementState: MeasurementState {
     didSet {
-      updateMeasurementView()
+      measurementView.updateMeasurements(
+        committed: measurementState.committedMeasurements,
+        active: measurementState.activeMeasurement
+      )
     }
   }
 
-  private var committedMeasurements: [Measurement] = [] {
-    didSet {
-      updateMeasurementView()
-    }
-  }
-
-  private var undoneMeasurements: [Measurement] = []
   private var mouseLocation: CGPoint? { lastMouseLocation ?? currentMouseLocationInOverlayWindow }
 
   // `NSEvent.mouseLocation` uses global Cocoa coordinates, whereas measurements use overlay window coordinates; the two
   // only coincide on the primary display.
   private var currentMouseLocationInOverlayWindow: CGPoint? {
-    let currentMouseLocation = NSEvent.mouseLocation
+    let mouseLocationInScreen = NSEvent.mouseLocation
 
-    guard NSMouseInRect(currentMouseLocation, overlayWindow.frame, false) else {
+    guard NSMouseInRect(mouseLocationInScreen, overlayWindow.frame, false) else {
       return nil
     }
 
-    return overlayWindow.convertPoint(fromScreen: currentMouseLocation)
+    return overlayWindow.convertPoint(fromScreen: mouseLocationInScreen)
   }
 
   init(
@@ -1025,26 +1103,18 @@ private final class MeasurementSession {
     self.overlayWindow = overlayWindow
     self.skyLightFramework = skyLightFramework
     self.eventTap = eventTap
-    self.appMode = appMode
+    self.measurementState = MeasurementState(appMode: appMode)
     self.displayID = displayID
     self.currentSpaceID = currentSpaceID
     self.localVisibleFrameMaxY = screen.localVisibleFrame.maxY
 
-    // Use separate `@MainActor` tasks instead of `withDiscardingTaskGroup` as nonisolated `group.addTask` bounces every
-    // event through the cooperative pool. `group.addTask { @MainActor [weak self] in }` hits a Swift 6.4 `-O -wmo`
-    // region-based isolation compiler bug.
     self.observationTasks =
       [
-        Task { [weak self] in
-          for await _ in NotificationCenter.default.notifications(
-            named: NSApplication.didChangeScreenParametersNotification
-          ) {
-            guard let self else {
-              break
-            }
-
-            handleScreenParametersChanged()
-          }
+        NotificationCenter.default.observe(
+          NSApplication.didChangeScreenParametersNotification,
+          for: self
+        ) { measurementSession in
+          measurementSession.handleScreenParametersChanged()
         }
       ]
       + [
@@ -1052,18 +1122,12 @@ private final class MeasurementSession {
         NSWorkspace.didLaunchApplicationNotification,
         NSWorkspace.didActivateApplicationNotification
       ].map { notificationName in
-        Task { [weak self] in
-          for await _ in NSWorkspace.shared.notificationCenter.notifications(named: notificationName) {
-            guard let self else {
-              break
-            }
-
-            if notificationName == NSWorkspace.activeSpaceDidChangeNotification {
-              reactivateAppIfNeeded()
-              handleSpaceChanged()
-            } else {
-              reactivateAppIfNeeded(withDelay: true)
-            }
+        NSWorkspace.shared.notificationCenter.observe(notificationName, for: self) { measurementSession in
+          if notificationName == NSWorkspace.activeSpaceDidChangeNotification {
+            measurementSession.reactivateAppIfNeeded()
+            measurementSession.handleSpaceChanged()
+          } else {
+            measurementSession.reactivateAppIfNeeded(withDelay: true)
           }
         }
       }
@@ -1079,7 +1143,7 @@ private final class MeasurementSession {
     measurementView.delegate = self
 
     eventTap.eventHandler = { [weak self] event in
-      self?.handleEvent(event) ?? false
+      self?.handleEventTapEvent(event) ?? false
     }
 
     eventTap.isEnabled = true
@@ -1089,6 +1153,7 @@ private final class MeasurementSession {
   }
 
   isolated deinit {
+    clearScreenCapture()
     overlayWindow.close()
 
     for task in observationTasks {
@@ -1101,18 +1166,13 @@ private final class MeasurementSession {
   }
 
   func setAppMode(_ appMode: AppMode) {
-    guard self.appMode != appMode else {
+    guard measurementState.appMode != appMode else {
       return
     }
 
-    self.appMode = appMode
+    self.measurementState.appMode = appMode
 
     overlayWindow.backgroundColor = measurementStyle.screenOverlayColor(for: appMode)
-
-    if appMode == .single {
-      self.committedMeasurements.removeAll()
-      self.undoneMeasurements.removeAll()
-    }
   }
 
   func move(to screen: NSScreen) {
@@ -1128,20 +1188,14 @@ private final class MeasurementSession {
     self.currentSpaceID = spaceID
     self.localVisibleFrameMaxY = screen.localVisibleFrame.maxY
     self.lastMouseLocation = nil
-    self.activeMeasurement = nil
-    self.committedMeasurements.removeAll()
-    self.undoneMeasurements.removeAll()
-
-    if case .span(let spanMeasurementSession, _) = measurementMode {
-      self.measurementMode = .span(spanMeasurementSession, suspendedRegionStartLocation: nil)
-    }
+    self.measurementState.resetForDisplayChange()
 
     overlayWindow.setFrame(screen.frame, display: true)
     reactivateAppIfNeeded()
     recaptureScreenIfMeasuringSpan()
   }
 
-  private func handleEvent(_ event: CGEvent) -> Bool {
+  private func handleEventTapEvent(_ event: CGEvent) -> Bool {
     if event.flags.contains(.maskSecondaryFn) {
       // Only swallow the initial fn press; subsequent modifier changes while fn is held pass through to other apps.
       guard !isPassthroughModeEnabled else {
@@ -1162,19 +1216,17 @@ private final class MeasurementSession {
       reactivateAppIfNeeded()
 
       // Discard the pre-pass-through capture before syncing modifiers so an axis change doesn't measure stale content.
-      if case .span(let spanMeasurementSession, _) = measurementMode {
-        spanMeasurementSession.clearScreenCapture()
-      }
+      clearScreenCapture()
 
       // Sync modifier changes that occurred while the app was hidden in pass-through mode.
       if let modifierFlags = NSEvent(cgEvent: event)?.modifierFlags {
-        handleFlagsChanged(modifierFlags)
+        handleModifierFlagsChanged(modifierFlags)
       }
 
-      // Recapture screen if a span session stayed active across pass-through mode; a session just started above is
-      // already capturing.
-      if case .span(let spanMeasurementSession, _) = measurementMode, spanMeasurementSession.screenCaptureState == nil {
-        captureScreenAndMeasureSpan(in: spanMeasurementSession)
+      // Recapture screen if span selection stayed active across pass-through mode; one just started above is already
+      // capturing.
+      if screenCaptureState == nil {
+        recaptureScreenIfMeasuringSpan()
       }
 
       if let currentMouseLocationInOverlayWindow {
@@ -1213,7 +1265,8 @@ private final class MeasurementSession {
     overlayWindow.setFrame(screen.frame, display: true)
 
     if verticalOffset != 0 {
-      offsetMeasurements(dy: verticalOffset)
+      self.lastMouseLocation = nil
+      self.measurementState.offsetMeasurements(dy: verticalOffset)
     }
 
     recaptureScreenIfMeasuringSpan()
@@ -1240,16 +1293,20 @@ private final class MeasurementSession {
     }
 
     let bounds = measurementView.bounds
-
     // Drag events can report locations outside the overlay window; clamp to let measurements reach the screen edges.
-    self.lastMouseLocation = CGPoint(
+    let clampedLocation = CGPoint(
       x: location.x.clamped(to: bounds.minX...bounds.maxX),
       y: location.y.clamped(to: bounds.minY...bounds.maxY)
     )
 
-    switch measurementMode {
-    case .region: measureRegion()
-    case .span: measureSpan()
+    self.lastMouseLocation = clampedLocation
+
+    if measurementState.spanAxis != nil {
+      measureSpan()
+    } else if case .region(let regionMeasurement) = measurementState.activeMeasurement,
+      regionMeasurement.endLocation != clampedLocation
+    {
+      self.measurementState.extendRegionMeasurement(to: clampedLocation)
     }
   }
 
@@ -1270,80 +1327,36 @@ private final class MeasurementSession {
     }
   }
 
-  private func handleMouseDown(at location: CGPoint) {
-    self.shouldCommitRegionMeasurementOnMouseUp = false
-
-    // A mouse-down event can arrive without a preceding mouse-moved event at the same location.
+  private func handleMousePressed(at location: CGPoint) {
+    // A mouse press can arrive without a preceding mouse move at the same location.
     handleMouseMoved(to: location)
 
-    // Restart a single-point region measurement rather than letting `commitActiveMeasurement()` ignore it, so this
-    // press can start a new region measurement by dragging.
-    if case .region(let measurement)? = activeMeasurement, measurement.isSinglePoint {
-      self.activeMeasurement = nil
-    }
-
-    if activeMeasurement != nil {
-      commitActiveMeasurement()
-    } else if case .region = measurementMode {
-      self.activeMeasurement = .region(RegionMeasurement(startLocation: location, endLocation: location))
-      self.shouldCommitRegionMeasurementOnMouseUp = true
+    if let measurement = measurementState.handleMousePressed(at: location) {
+      finish(with: measurement)
     }
   }
 
-  private func handleMouseUp(at location: CGPoint) {
-    let shouldCommitRegionMeasurement = shouldCommitRegionMeasurementOnMouseUp
-
-    self.shouldCommitRegionMeasurementOnMouseUp = false
-
-    // Update the measurement to the release location even when not committing (e.g., a region measurement resumed from
-    // span mode).
+  private func handleMouseReleased(at location: CGPoint) {
+    // A resumed region measurement still follows the release location even when this mouse press did not start a drag.
     handleMouseMoved(to: location)
 
-    // Commit on release only for the press that started the drag, and not while hidden in pass-through mode (leaving
-    // the region active for click-move-click measurements). A click without dragging leaves a single-point region,
-    // which `commitActiveMeasurement()` ignores so it likewise stays active for click-move-click measurement.
-    guard shouldCommitRegionMeasurement, !isPassthroughModeEnabled, case .region = activeMeasurement else {
-      return
-    }
-
-    commitActiveMeasurement()
-  }
-
-  private func commitActiveMeasurement() {
-    guard let activeMeasurement else {
-      return
-    }
-
-    if case .region(let measurement) = activeMeasurement, measurement.isSinglePoint {
-      return
-    }
-
-    switch appMode {
-    case .single:
-      let result = activeMeasurement.formattedString
-
-      NSPasteboard.general.clearContents()
-      NSPasteboard.general.setString(result, forType: .string)
-
-      print(result)
-
-      NSApplication.shared.terminate(nil)
-
-    case .continuous:
-      guard !committedMeasurements.contains(activeMeasurement) else {
-        return
-      }
-
-      self.committedMeasurements.append(activeMeasurement)
-      self.undoneMeasurements.removeAll()
-
-      if case .region = measurementMode {
-        self.activeMeasurement = nil
-      }
+    if let measurement = measurementState.handleMouseReleased(isPassthroughModeEnabled: isPassthroughModeEnabled) {
+      finish(with: measurement)
     }
   }
 
-  private func handleFlagsChanged(_ modifierFlags: NSEvent.ModifierFlags) {
+  private func finish(with measurement: Measurement) {
+    let formattedMeasurement = measurement.formattedString
+
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(formattedMeasurement, forType: .string)
+
+    print(formattedMeasurement)
+
+    NSApplication.shared.terminate(nil)
+  }
+
+  private func handleModifierFlagsChanged(_ modifierFlags: NSEvent.ModifierFlags) {
     let isOptionKeyPressed = modifierFlags.contains(.option)
     let isShiftKeyPressed = modifierFlags.contains(.shift)
 
@@ -1359,58 +1372,40 @@ private final class MeasurementSession {
       spanAxis = nil
     }
 
-    transition(toSpanAxis: spanAxis)
-  }
+    let previousSpanAxis = measurementState.spanAxis
 
-  private func handleCancel() {
-    switch measurementMode {
-    case .region:
-      if activeMeasurement != nil {
-        self.activeMeasurement = nil
-      } else {
-        NSApplication.shared.terminate(nil)
-      }
-
-    case .span:
-      // A suspended region measurement is hidden in span mode, so cancelling it would have no visible effect.
-      break
-    }
-  }
-
-  private func handleUndo() {
-    guard appMode == .continuous, !committedMeasurements.isEmpty else {
+    guard spanAxis != previousSpanAxis else {
       return
     }
 
-    let undoneMeasurement = committedMeasurements.removeLast()
+    self.measurementState.transition(toSpanAxis: spanAxis, at: mouseLocation)
 
-    self.undoneMeasurements.append(undoneMeasurement)
+    if spanAxis == nil {
+      clearScreenCapture()
+
+    } else if previousSpanAxis == nil {
+      recaptureScreenIfMeasuringSpan()
+
+    } else {
+      measureSpan()
+    }
   }
 
-  private func handleRedo() {
-    guard appMode == .continuous, !undoneMeasurements.isEmpty else {
+  private func clearScreenCapture() {
+    if case .capturing(let task) = screenCaptureState {
+      task.cancel()
+    }
+
+    self.screenCaptureState = nil
+  }
+
+  private func recaptureScreenIfMeasuringSpan() {
+    guard measurementState.spanAxis != nil else {
       return
     }
 
-    let redoneMeasurement = undoneMeasurements.removeLast()
-
-    self.committedMeasurements.append(redoneMeasurement)
-  }
-
-  private func measureRegion() {
-    guard
-      case .region(let measurement) = activeMeasurement,
-      let mouseLocation,
-      mouseLocation != measurement.endLocation
-    else {
-      return
-    }
-
-    self.activeMeasurement = .region(measurement.extended(to: mouseLocation))
-  }
-
-  private func captureScreenAndMeasureSpan(in spanMeasurementSession: SpanMeasurementSession) {
-    self.activeMeasurement = nil
+    clearScreenCapture()
+    self.measurementState.updateSpanMeasurement(nil)
 
     guard let scaleFactor = NSScreen.screen(for: displayID)?.backingScaleFactor else {
       Log.error("Failed to capture screen: Screen for display ID \(displayID) not found.")
@@ -1419,38 +1414,44 @@ private final class MeasurementSession {
       return
     }
 
-    spanMeasurementSession.startScreenCapture(displayID: displayID, scaleFactor: scaleFactor) { [weak self] result in
-      switch result {
-      case .success:
-        self?.measureSpan()
+    self.screenCaptureState = .capturing(
+      Task { [weak self, displayID] in
+        do {
+          let screenCapture = try await ScreenCaptureService.capture(displayID: displayID, scaleFactor: scaleFactor)
 
-      case .failure(let error):
-        Log.error("Failed to capture screen: \(error.localizedDescription)")
-        NSApplication.shared.terminate(nil)
+          guard let self, !Task.isCancelled else {
+            return
+          }
+
+          self.screenCaptureState = .captured(screenCapture)
+
+          measureSpan()
+        } catch {
+          guard !Task.isCancelled else {
+            return
+          }
+
+          Log.error("Failed to capture screen: \(error.localizedDescription)")
+          NSApplication.shared.terminate(nil)
+        }
       }
-    }
-  }
-
-  private func recaptureScreenIfMeasuringSpan() {
-    if case .span(let spanMeasurementSession, _) = measurementMode {
-      captureScreenAndMeasureSpan(in: spanMeasurementSession)
-    }
+    )
   }
 
   private func measureSpan() {
     guard
-      case .span(let spanMeasurementSession, _) = measurementMode,
-      case .captured(let screenCapture)? = spanMeasurementSession.screenCaptureState,
+      let spanAxis = measurementState.spanAxis,
+      case .captured(let screenCapture)? = screenCaptureState,
       let mouseLocation
     else {
       return
     }
 
-    self.activeMeasurement = .span(
+    self.measurementState.updateSpanMeasurement(
       EdgeDetector.spanMeasurement(
         in: screenCapture,
         from: mouseLocation,
-        alongAxis: spanMeasurementSession.axis,
+        alongAxis: spanAxis,
         rgbDifferenceThreshold: spanMeasurementRGBDifferenceThreshold
       )
     )
@@ -1474,70 +1475,6 @@ private final class MeasurementSession {
       overlayWindow.invalidateCursorRects(for: measurementView)
     }
   }
-
-  private func transition(toSpanAxis spanAxis: Axis?) {
-    switch (measurementMode, spanAxis) {
-    case (.region, nil):
-      break
-
-    case (.region, let spanAxis?):
-      let suspendedRegionStartLocation: CGPoint?
-
-      if case .region(let measurement) = activeMeasurement {
-        suspendedRegionStartLocation = measurement.startLocation
-      } else {
-        suspendedRegionStartLocation = nil
-      }
-
-      let spanMeasurementSession = SpanMeasurementSession(axis: spanAxis)
-
-      self.measurementMode = .span(
-        spanMeasurementSession,
-        suspendedRegionStartLocation: suspendedRegionStartLocation
-      )
-
-      captureScreenAndMeasureSpan(in: spanMeasurementSession)
-
-    case (.span(let spanMeasurementSession, _), let spanAxis?):
-      guard spanMeasurementSession.axis != spanAxis else {
-        return
-      }
-
-      spanMeasurementSession.axis = spanAxis
-
-      measureSpan()
-
-    case (.span(_, let suspendedRegionStartLocation), nil):
-      self.measurementMode = .region
-
-      if let suspendedRegionStartLocation, let mouseLocation {
-        self.activeMeasurement = .region(
-          RegionMeasurement(startLocation: suspendedRegionStartLocation, endLocation: mouseLocation)
-        )
-      } else {
-        self.activeMeasurement = nil
-      }
-    }
-  }
-
-  private func offsetMeasurements(dy: CGFloat) {
-    self.lastMouseLocation = nil
-
-    if case .span(let spanMeasurementSession, let suspendedRegionStartLocation?) = measurementMode {
-      self.measurementMode = .span(
-        spanMeasurementSession,
-        suspendedRegionStartLocation: suspendedRegionStartLocation.offsetBy(dy: dy)
-      )
-    }
-
-    self.activeMeasurement = activeMeasurement?.offsetBy(dy: dy)
-    self.committedMeasurements = committedMeasurements.map { $0.offsetBy(dy: dy) }
-    self.undoneMeasurements = undoneMeasurements.map { $0.offsetBy(dy: dy) }
-  }
-
-  private func updateMeasurementView() {
-    measurementView.measurements = committedMeasurements + (activeMeasurement.map { [$0] } ?? [])
-  }
 }
 
 extension MeasurementSession: MeasurementViewDelegate {
@@ -1546,27 +1483,31 @@ extension MeasurementSession: MeasurementViewDelegate {
   }
 
   func measurementView(_ view: MeasurementView, didPressMouseAt locationInWindow: CGPoint) {
-    handleMouseDown(at: locationInWindow)
+    handleMousePressed(at: locationInWindow)
   }
 
   func measurementView(_ view: MeasurementView, didReleaseMouseAt locationInWindow: CGPoint) {
-    handleMouseUp(at: locationInWindow)
+    handleMouseReleased(at: locationInWindow)
   }
 
-  func measurementView(_ view: MeasurementView, didChangeModifierFlags flags: NSEvent.ModifierFlags) {
-    handleFlagsChanged(flags)
+  func measurementView(_ view: MeasurementView, didChangeModifierFlags modifierFlags: NSEvent.ModifierFlags) {
+    handleModifierFlagsChanged(modifierFlags)
   }
 
   func measurementViewDidCancel(_ view: MeasurementView) {
-    handleCancel()
+    if measurementState.shouldTerminateOnCancel {
+      NSApplication.shared.terminate(nil)
+    } else {
+      self.measurementState.cancelRegionMeasurement()
+    }
   }
 
   func measurementViewDidRequestUndo(_ view: MeasurementView) {
-    handleUndo()
+    self.measurementState.undo()
   }
 
   func measurementViewDidRequestRedo(_ view: MeasurementView) {
-    handleRedo()
+    self.measurementState.redo()
   }
 }
 
@@ -1574,10 +1515,15 @@ extension MeasurementSession: MeasurementViewDelegate {
 private final class AppDelegate: NSObject, NSApplicationDelegate {
   private let appMode: AppMode
   private var measurementSession: MeasurementSession?
+  private var ipcObservationTask: Task<Void, Never>?
 
   init(appMode: AppMode) {
     self.appMode = appMode
     super.init()
+  }
+
+  isolated deinit {
+    ipcObservationTask?.cancel()
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -1593,7 +1539,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         style: MeasurementStyle(
           singleModeScreenOverlayColor: Configuration.singleModeScreenOverlayColor,
           measurementLineColor: Configuration.measurementLineColor,
-          measurementAreaColor: Configuration.measurementAreaColor,
+          regionMeasurementAreaColor: Configuration.regionMeasurementAreaColor,
           spanMeasurementLineEndCapLength: Configuration.spanMeasurementLineEndCapLength,
           labelBackgroundColor: Configuration.labelBackgroundColor,
           labelMargin: Configuration.labelMargin,
@@ -1606,7 +1552,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         ),
         spanMeasurementRGBDifferenceThreshold: Configuration.spanMeasurementRGBDifferenceThreshold
       )
-      observeIPCCommands()
+
+      self.ipcObservationTask = DistributedIPC.observe(subsystem: Configuration.subsystem) { [weak self] rawCommand in
+        guard let command = IPCCommand(rawValue: rawCommand) else {
+          return
+        }
+
+        self?.handleIPCCommand(command)
+      }
     } catch {
       Log.error(error.localizedDescription)
       exit(EXIT_FAILURE)
@@ -1614,25 +1567,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   func applicationWillTerminate(_ notification: Notification) {
+    ipcObservationTask?.cancel()
+
+    self.ipcObservationTask = nil
     self.measurementSession = nil
-  }
-
-  private func observeIPCCommands() {
-    Task { [weak self] in
-      for await notification in DistributedNotificationCenter.default().notifications(
-        named: IPCCommand.notificationName
-      ) {
-        guard let self else {
-          break
-        }
-
-        guard let command = IPCCommand(userInfo: notification.userInfo) else {
-          continue
-        }
-
-        handleIPCCommand(command)
-      }
-    }
   }
 
   private func handleIPCCommand(_ command: IPCCommand) {
@@ -1654,15 +1592,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 private enum IPCCommand {
   case activate(appMode: AppMode)
 
-  static let notificationName = Notification.Name("\(Configuration.subsystem).IPCCommand")
+  var rawValue: String {
+    switch self {
+    case .activate(let appMode): appMode.rawValue
+    }
+  }
 
-  private static let notificationUserInfoKey = "command"
-
-  init?(userInfo: [AnyHashable: Any]?) {
-    guard
-      let appModeRawValue = userInfo?[Self.notificationUserInfoKey] as? String,
-      let appMode = AppMode(rawValue: appModeRawValue)
-    else {
+  init?(rawValue: String) {
+    guard let appMode = AppMode(rawValue: rawValue) else {
       return nil
     }
 
@@ -1670,18 +1607,7 @@ private enum IPCCommand {
   }
 
   func send() {
-    let notificationUserInfoValue: String
-
-    switch self {
-    case .activate(let appMode): notificationUserInfoValue = appMode.rawValue
-    }
-
-    DistributedNotificationCenter.default().postNotificationName(
-      Self.notificationName,
-      object: nil,
-      userInfo: [Self.notificationUserInfoKey: notificationUserInfoValue],
-      deliverImmediately: true
-    )
+    DistributedIPC.send(rawValue, subsystem: Configuration.subsystem)
   }
 }
 
@@ -1726,11 +1652,7 @@ enum MeasurePixels {
     let singleInstanceLock: SingleInstanceLock
 
     do {
-      singleInstanceLock = try SingleInstanceLock(
-        path: FilePath(
-          URL.temporaryDirectory.appending(path: "\(Configuration.subsystem).lock").path(percentEncoded: false)
-        )
-      )
+      singleInstanceLock = try SingleInstanceLock(subsystem: Configuration.subsystem)
 
     } catch SingleInstanceLock.Error.instanceAlreadyRunning {
       IPCCommand.activate(appMode: options.appMode).send()
@@ -1746,8 +1668,10 @@ enum MeasurePixels {
     application.delegate = delegate
     application.setActivationPolicy(.accessory)
 
-    withExtendedLifetime((singleInstanceLock, delegate)) {
-      application.run()
+    withExtendedLifetime(singleInstanceLock) {
+      withExtendedLifetime(delegate) {
+        application.run()
+      }
     }
   }
 }
