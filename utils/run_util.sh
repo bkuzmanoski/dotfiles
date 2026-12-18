@@ -1,6 +1,6 @@
 #!/bin/zsh
 
-readonly SCRIPT_NAME="${RUN_UTIL_COMMAND_NAME:-${0:t}}"
+readonly SCRIPT_NAME="${RUN_UTIL_SCRIPT_NAME:-${0:t}}"
 readonly SCRIPT_DIR="${0:A:h}"
 readonly SOURCES_DIR="${SCRIPT_DIR}/sources"
 readonly BIN_DIR="${SCRIPT_DIR}/bin"
@@ -28,16 +28,16 @@ readonly -a SWIFT_FLAGS=(
 function print_usage() {
   command cat <<-EOF
 		Usage:
-		  ${SCRIPT_NAME} [options] <command_or_source_file> [command_args...]
+		  ${SCRIPT_NAME} [options] <utility_or_source_file> [utility_args...]
 
 		Options:
-		  -b, --background              Run the command in the background (no output to terminal)
+		  -b, --background              Run the utility in the background (no output to terminal)
 		  -p, --normal-priority         With --background, use normal priority instead of reduced priority
 		  -e, --efficiency              With --background, apply the background policy
 		  -d, --detach-after <seconds>  Run in background if not completed within <seconds>
-		  -c, --compile-commands        Regenerate compile_commands.json and exit
-		  -B, --build-only              Compile the command if needed and exit
-		  -r, --rebuild-all             Compile all commands with changed sources and exit
+		  -c, --write-compile-commands  Regenerate compile_commands.json for LSP support and exit
+		  -B, --build-only              Build the utility if needed and exit
+		  -a, --build-all               Build all utilities with changed sources and exit
 		  -P, --prune                   Remove binaries without a corresponding source file and exit
 		  -h, --help                    Show this help message
 	EOF
@@ -54,7 +54,7 @@ function exit_with_usage_error() {
   exit 64
 }
 
-# Exits with a usage error unless the option is used without run options or command arguments.
+# Exits with a usage error unless the option is used without run options or utility arguments.
 function validate_standalone_option() {
   local option_name="$1"
   shift
@@ -68,7 +68,7 @@ function validate_standalone_option() {
   fi
 }
 
-function format_compilation_error() {
+function format_build_error() {
   setopt localoptions extendedglob
 
   local -a output_lines=("${(@f)1}")
@@ -79,7 +79,7 @@ function format_compilation_error() {
   print -r -- "${summary_line#"${SOURCES_DIR}/"}"
 }
 
-function notify_compilation_failure() {
+function notify_build_failure() {
   local title="$1"
   local message="$2"
 
@@ -111,6 +111,8 @@ function resolve_shared_sources() {
     # shellcheck disable=SC2086,SC2206 # Intentionally split the directives into names.
     local -a shared_source_names=(${=shared_directives#"${SWIFT_SHARED_DIRECTIVE_PREFIX}"})
 
+    local shared_source_name
+
     for shared_source_name in "${shared_source_names[@]}"; do
       local shared_source="${SWIFT_SHARED_SOURCES_DIR}/${shared_source_name}.swift"
 
@@ -129,7 +131,7 @@ function resolve_shared_sources() {
   reply=("${shared_sources[@]}")
 }
 
-# Populates `REPLY` with the path of the binary compiled from a source file.
+# Populates `REPLY` with the path of the binary built from a source file.
 function resolve_bin_path() {
   local source_file="$1"
 
@@ -140,8 +142,8 @@ function resolve_bin_path() {
   fi
 }
 
-# Populates `reply` with the shared sources a source file is compiled with (Swift-only).
-function resolve_compiled_shared_sources() {
+# Populates `reply` with the shared sources a source file is built with (Swift-only).
+function resolve_build_shared_sources() {
   local source_file="$1"
 
   if [[ "${source_file:e}" == "swift" ]]; then
@@ -163,6 +165,8 @@ function write_compile_commands_json() {
 
   local -a compile_command_entries=()
   local -a files_with_entries=()
+  local source_file
+  local entry_file
 
   for source_file in "${SOURCES_DIR}"/*.swift(N.); do
     local util_name="${source_file:t:r}"
@@ -205,13 +209,15 @@ function write_compile_commands_json() {
   print -r -- $'[\n'"${(pj:,\n:)compile_command_entries}"$'\n]' >"${SWIFT_COMPILE_COMMANDS_JSON_PATH}"
 }
 
-function needs_compilation() {
+function needs_build() {
   local bin_path="$1"
   shift
 
   if [[ ! -e "${bin_path}" ]]; then
     return 0
   fi
+
+  local source_file
 
   for source_file in "$@"; do
     if [[ "${source_file}" -nt "${bin_path}" ]]; then
@@ -222,7 +228,7 @@ function needs_compilation() {
   return 1
 }
 
-function compile_util() {
+function build_util() {
   local util_name="$1"
   local source_file="$2"
   local source_file_extension="$3"
@@ -231,39 +237,39 @@ function compile_util() {
 
   local -a shared_sources=("$@")
 
-  local -a compile_command
-  local compile_output
+  local -a build_command
+  local build_output
 
   rm -rf "${bin_path}"
   mkdir -p "${bin_path:h}"
 
   case "${source_file_extension}" in
   swift)
-    compile_command=(
+    build_command=(
       swiftc "${SWIFT_FLAGS[@]}" -module-name "${util_name}" -o "${bin_path}" "${source_file}" "${shared_sources[@]}"
     )
     ;;
   applescript)
-    compile_command=(osacompile -o "${bin_path}" "${source_file}")
+    build_command=(osacompile -o "${bin_path}" "${source_file}")
     ;;
   *)
     exit_with_error "Unsupported source file type: .${source_file_extension}"
     ;;
   esac
 
-  if ! compile_output="$("${compile_command[@]}" 2>&1)"; then
-    if [[ -n "${compile_output}" ]]; then
-      print -r -u2 -- "${compile_output}"
+  if ! build_output="$("${build_command[@]}" 2>&1)"; then
+    if [[ -n "${build_output}" ]]; then
+      print -r -u2 -- "${build_output}"
     fi
 
-    notify_compilation_failure "${util_name} failed to compile" "$(format_compilation_error "${compile_output}")"
-    print -u2 "Error: Compilation of ${util_name} failed."
+    notify_build_failure "${util_name} failed to build" "$(format_build_error "${build_output}")"
+    print -u2 "Error: Failed to build ${util_name}."
 
     return 1
   fi
 
-  if [[ -n "${compile_output}" ]]; then
-    print -r -u2 -- "${compile_output}"
+  if [[ -n "${build_output}" ]]; then
+    print -r -u2 -- "${build_output}"
   fi
 
   if [[ "${source_file_extension}" == "swift" ]] && ! write_compile_commands_json; then
@@ -273,8 +279,9 @@ function compile_util() {
   return 0
 }
 
-function rebuild_all_and_exit() {
+function build_all_and_exit() {
   local -a failed_util_names=()
+  local source_file
 
   for source_file in "${SOURCES_DIR}"/*.(swift|applescript)(N.); do
     local util_name="${source_file:t:r}"
@@ -283,20 +290,20 @@ function rebuild_all_and_exit() {
 
     local bin_path="${REPLY}"
 
-    if ! resolve_compiled_shared_sources "${source_file}"; then
+    if ! resolve_build_shared_sources "${source_file}"; then
       failed_util_names+=("${util_name}")
       continue
     fi
 
     local -a shared_sources=("${reply[@]}")
 
-    if ! needs_compilation "${bin_path}" "${source_file}" "${shared_sources[@]}"; then
+    if ! needs_build "${bin_path}" "${source_file}" "${shared_sources[@]}"; then
       continue
     fi
 
-    print "Compiling ${util_name}..."
+    print "Building ${util_name}..."
 
-    if ! compile_util "${util_name}" "${source_file}" "${source_file:e}" "${bin_path}" "${shared_sources[@]}"; then
+    if ! build_util "${util_name}" "${source_file}" "${source_file:e}" "${bin_path}" "${shared_sources[@]}"; then
       failed_util_names+=("${util_name}")
     fi
   done
@@ -310,6 +317,8 @@ function rebuild_all_and_exit() {
 
 function prune_bins_and_exit() {
   local -a expected_bin_paths=()
+  local source_file
+  local bin_path
 
   for source_file in "${SOURCES_DIR}"/*.(swift|applescript)(N.); do
     resolve_bin_path "${source_file}"
@@ -350,7 +359,7 @@ function run_detaching_after_and_exit() {
   local stderr_write_fd
   local stderr_read_fd
 
-  # Buffer output in files so callers do not wait while the command continues running.
+  # Buffer output in files so callers do not wait while the utility continues running.
   # shellcheck disable=SC2094 # Separate descriptors for writing and reading the same file.
   exec {stdout_write_fd}>"${stdout_file}" {stdout_read_fd}<"${stdout_file}"
   # shellcheck disable=SC2094 # Separate descriptors for writing and reading the same file.
@@ -362,18 +371,18 @@ function run_detaching_after_and_exit() {
   # shellcheck disable=SC2261 # The descriptors are different, ShellCheck just can't tell.
   "$@" >&"${stdout_write_fd}" 2>&"${stderr_write_fd}" </dev/null &
 
-  local command_pid=$!
+  local utility_pid=$!
   local deadline=$((EPOCHREALTIME + detach_after_seconds))
 
-  while kill -0 "${command_pid}" 2>/dev/null && ((EPOCHREALTIME < deadline)); do
+  while kill -0 "${utility_pid}" 2>/dev/null && ((EPOCHREALTIME < deadline)); do
     sleep 0.05
   done
 
-  if kill -0 "${command_pid}" 2>/dev/null; then
+  if kill -0 "${utility_pid}" 2>/dev/null; then
     exit 0
   fi
 
-  wait "${command_pid}"
+  wait "${utility_pid}"
 
   local exit_status=$?
 
@@ -419,9 +428,9 @@ typeset -a flag_background
 typeset -a flag_normal_priority
 typeset -a flag_efficiency
 typeset -a option_detach_after
-typeset -a flag_compile_commands
+typeset -a flag_write_compile_commands
 typeset -a flag_build_only
-typeset -a flag_rebuild_all
+typeset -a flag_build_all
 typeset -a flag_prune
 typeset -a flag_help
 
@@ -431,9 +440,9 @@ if ! zparseopts -D -F \
   {p,-normal-priority}=flag_normal_priority \
   {e,-efficiency}=flag_efficiency \
   {d,-detach-after}:=option_detach_after \
-  {c,-compile-commands}=flag_compile_commands \
+  {c,-write-compile-commands}=flag_write_compile_commands \
   {B,-build-only}=flag_build_only \
-  {r,-rebuild-all}=flag_rebuild_all \
+  {a,-build-all}=flag_build_all \
   {P,-prune}=flag_prune \
   {h,-help}=flag_help \
   2>/dev/null; then
@@ -468,12 +477,12 @@ if ((${#flag_normal_priority} > 0 && ${#flag_efficiency} > 0)); then
   exit_with_usage_error "--normal-priority and --efficiency cannot be used together."
 fi
 
-if ((${#flag_compile_commands} + ${#flag_rebuild_all} + ${#flag_prune} > 1)); then
-  exit_with_usage_error "--compile-commands, --rebuild-all, and --prune cannot be used together."
+if ((${#flag_write_compile_commands} + ${#flag_build_all} + ${#flag_prune} > 1)); then
+  exit_with_usage_error "--write-compile-commands, --build-all, and --prune cannot be used together."
 fi
 
-if ((${#flag_compile_commands} > 0)); then
-  validate_standalone_option --compile-commands "$@"
+if ((${#flag_write_compile_commands} > 0)); then
+  validate_standalone_option --write-compile-commands "$@"
 
   if ! write_compile_commands_json; then
     exit_with_error "Failed to write to ${SWIFT_COMPILE_COMMANDS_JSON_PATH}"
@@ -483,9 +492,9 @@ if ((${#flag_compile_commands} > 0)); then
   exit 0
 fi
 
-if ((${#flag_rebuild_all} > 0)); then
-  validate_standalone_option --rebuild-all "$@"
-  rebuild_all_and_exit
+if ((${#flag_build_all} > 0)); then
+  validate_standalone_option --build-all "$@"
+  build_all_and_exit
 fi
 
 if ((${#flag_prune} > 0)); then
@@ -502,7 +511,7 @@ if [[ -n "${DETACH_AFTER_SECONDS}" ]] && ((${#flag_background} > 0 || ${#flag_bu
 fi
 
 if (($# == 0)); then
-  exit_with_usage_error "No command specified."
+  exit_with_usage_error "No utility specified."
 fi
 
 # ======================================================================================================================
@@ -529,7 +538,7 @@ resolve_bin_path "${SOURCE_FILE}"
 
 readonly BIN_PATH="${REPLY}"
 
-if ! resolve_compiled_shared_sources "${SOURCE_FILE}"; then
+if ! resolve_build_shared_sources "${SOURCE_FILE}"; then
   exit 1
 fi
 
@@ -539,8 +548,8 @@ readonly -a SHARED_SOURCE_FILES=("${reply[@]}")
 # Build and run
 # ======================================================================================================================
 
-if needs_compilation "${BIN_PATH}" "${SOURCE_FILE}" "${SHARED_SOURCE_FILES[@]}"; then
-  if ! compile_util "${UTIL_NAME}" "${SOURCE_FILE}" "${SOURCE_FILE_EXTENSION}" "${BIN_PATH}" "${SHARED_SOURCE_FILES[@]}"; then
+if needs_build "${BIN_PATH}" "${SOURCE_FILE}" "${SHARED_SOURCE_FILES[@]}"; then
+  if ! build_util "${UTIL_NAME}" "${SOURCE_FILE}" "${SOURCE_FILE_EXTENSION}" "${BIN_PATH}" "${SHARED_SOURCE_FILES[@]}"; then
     exit 1
   fi
 fi
