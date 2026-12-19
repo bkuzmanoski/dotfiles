@@ -38,6 +38,7 @@ if [[ -o interactive ]]; then
   autoload -Uz add-zsh-hook
   autoload -Uz compinit && compinit
   autoload -Uz undo
+  autoload -Uz zcalc
   autoload -Uz zmv
 
   source "${HOME}/.zsh/prompt.zsh"
