@@ -77,9 +77,13 @@ private enum AlertVolume {
 private struct AudioSourceBuffer: Sendable {
   enum Error: Swift.Error, LocalizedError {
     case emptyFile
-    case invalidFileLength(AVAudioFramePosition)
     case failedToAllocateBuffer
     case unsupportedFormat
+    case unsupportedSampleRate(Double)
+    case unsupportedChannelCount(AVAudioChannelCount)
+    case durationTooShort(Duration)
+    case durationTooLong
+    case nonFiniteSamples
     case failedToCreateConverter(fromSampleRate: Double, toSampleRate: Double)
     case failedToConvert(underlyingError: any Swift.Error?)
 
@@ -88,14 +92,26 @@ private struct AudioSourceBuffer: Sendable {
       case .emptyFile:
         "Audio file is empty."
 
-      case .invalidFileLength(let length):
-        "Audio file has invalid frame length: \(length)"
-
       case .failedToAllocateBuffer:
         "Failed to allocate audio buffer."
 
       case .unsupportedFormat:
         "Unsupported audio buffer format."
+
+      case .unsupportedSampleRate(let sampleRate):
+        "Audio file sample rate (\((sampleRate / 1000).formatted()) kHz) is outside the supported range (\((AudioSourceBuffer.supportedSampleRateRange.lowerBound / 1000).formatted())–\((AudioSourceBuffer.supportedSampleRateRange.upperBound / 1000).formatted()) kHz)."
+
+      case .unsupportedChannelCount(let channelCount):
+        "Audio file has \(channelCount) channels (only mono and stereo are supported)."
+
+      case .durationTooShort(let duration):
+        "Audio file duration (\(duration.formatted(Self.durationFormatStyle))) is shorter than the minimum (\(AudioSourceBuffer.supportedDurationRange.lowerBound.formatted(Self.durationFormatStyle)))."
+
+      case .durationTooLong:
+        "Audio file duration exceeds the maximum (\(AudioSourceBuffer.supportedDurationRange.upperBound.formatted(Self.durationFormatStyle)))."
+
+      case .nonFiniteSamples:
+        "Audio file contains non-finite samples."
 
       case .failedToCreateConverter(let fromSampleRate, let toSampleRate):
         "Failed to create audio converter from \(fromSampleRate) Hz to \(toSampleRate) Hz."
@@ -104,6 +120,12 @@ private struct AudioSourceBuffer: Sendable {
         "Failed to convert audio buffer\(underlyingError.map { ": \($0.localizedDescription)" } ?? ".")"
       }
     }
+
+    private static let durationFormatStyle = Duration.UnitsFormatStyle(
+      allowedUnits: [.milliseconds],
+      width: .abbreviated,
+      fractionalPart: .init(lengthLimits: 0...3, roundingRule: .towardZero)
+    )
   }
 
   let sampleRate: Double
@@ -111,6 +133,8 @@ private struct AudioSourceBuffer: Sendable {
   let leftChannel: [Float]
   let rightChannel: [Float]
 
+  private static let supportedDurationRange: ClosedRange<Duration> = .milliseconds(1) ... .seconds(1)
+  private static let supportedSampleRateRange: ClosedRange<Double> = 8000...384_000
   private static let minimumConverterChunkFrameCount: AVAudioFrameCount = 1024
 
   private init(sampleRate: Double, leftChannel: [Float], rightChannel: [Float]) {
@@ -126,25 +150,47 @@ private struct AudioSourceBuffer: Sendable {
   static func load(from url: URL) throws -> AudioSourceBuffer {
     let audioFile = try AVAudioFile(forReading: url)
     let processingFormat = audioFile.processingFormat
-    let fileLength = audioFile.length
 
-    guard fileLength > 0 else {
+    // Reading from an empty file throws an opaque error (`eofErr` for WAV, `kExtAudioFileError_MaxPacketSizeUnknown`
+    // for AAC) rather than returning zero frames.
+    guard audioFile.length > 0 else {
       throw Error.emptyFile
     }
 
-    guard let frameCount = AVAudioFrameCount(exactly: fileLength) else {
-      throw Error.invalidFileLength(fileLength)
+    guard supportedSampleRateRange.contains(processingFormat.sampleRate) else {
+      throw Error.unsupportedSampleRate(processingFormat.sampleRate)
     }
 
-    guard processingFormat.sampleRate.isFinite, processingFormat.sampleRate > 0 else {
-      throw Error.unsupportedFormat
+    guard (1...2).contains(processingFormat.channelCount) else {
+      throw Error.unsupportedChannelCount(processingFormat.channelCount)
     }
 
-    guard let pcmBuffer = AVAudioPCMBuffer(pcmFormat: processingFormat, frameCapacity: frameCount) else {
+    // `AVAudioFile.length` is only an estimate for some compressed formats, so read one frame past the maximum instead
+    // of trusting it: decoding stays bounded, a full buffer proves the file is too long, and an underestimated length
+    // cannot truncate the sound.
+    let maximumFrameCount = AVAudioFrameCount(
+      (processingFormat.sampleRate * (supportedDurationRange.upperBound / .seconds(1))).rounded(.down)
+    )
+
+    guard let pcmBuffer = AVAudioPCMBuffer(pcmFormat: processingFormat, frameCapacity: maximumFrameCount + 1) else {
       throw Error.failedToAllocateBuffer
     }
 
-    try audioFile.read(into: pcmBuffer, frameCount: frameCount)
+    try audioFile.read(into: pcmBuffer)
+
+    guard pcmBuffer.frameLength > 0 else {
+      throw Error.emptyFile
+    }
+
+    guard pcmBuffer.frameLength <= maximumFrameCount else {
+      throw Error.durationTooLong
+    }
+
+    let duration = Duration.seconds(Double(pcmBuffer.frameLength) / processingFormat.sampleRate)
+
+    guard duration >= supportedDurationRange.lowerBound else {
+      throw Error.durationTooShort(duration)
+    }
 
     return try fromPCMBuffer(pcmBuffer)
   }
@@ -260,25 +306,30 @@ private struct AudioSourceBuffer: Sendable {
 
   private static func fromPCMBuffer(_ pcmBuffer: AVAudioPCMBuffer) throws(Error) -> AudioSourceBuffer {
     let frameCount = Int(pcmBuffer.frameLength)
+    let channelCount = pcmBuffer.format.channelCount
 
-    guard
-      frameCount > 0,
-      let channelData = pcmBuffer.floatChannelData,
-      pcmBuffer.format.channelCount >= 1
-    else {
+    precondition(frameCount > 0)
+    precondition((1...2).contains(channelCount))
+
+    guard let channelData = pcmBuffer.floatChannelData else {
       throw .unsupportedFormat
     }
 
-    let leftChannel = Array(UnsafeBufferPointer(start: channelData[0], count: frameCount))
-    let rightChannel =
-      pcmBuffer.format.channelCount >= 2
-      ? Array(UnsafeBufferPointer(start: channelData[1], count: frameCount))
-      : leftChannel
+    let leftSamples = UnsafeBufferPointer(start: channelData[0], count: frameCount)
+    let rightSamples = channelCount == 2 ? UnsafeBufferPointer(start: channelData[1], count: frameCount) : nil
+
+    // Non-finite samples would survive output clamping (NaN fails every comparison, and ±inf × zero gain is NaN) and
+    // smear when resampled.
+    guard leftSamples.allSatisfy(\.isFinite), rightSamples?.allSatisfy(\.isFinite) ?? true else {
+      throw .nonFiniteSamples
+    }
+
+    let leftChannel = Array(leftSamples)
 
     return AudioSourceBuffer(
       sampleRate: pcmBuffer.format.sampleRate,
       leftChannel: leftChannel,
-      rightChannel: rightChannel
+      rightChannel: rightSamples.map(Array.init) ?? leftChannel
     )
   }
 }
