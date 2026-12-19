@@ -8,6 +8,7 @@ import Synchronization
 private enum Configuration {
   static let subsystem = "industries.britown.ClickSoundEffects"
   static let soundFileDirectoryPath = "~/.dotfiles/utils/assets"
+  static let idleStopDelay: Duration = .seconds(20)
 }
 
 private enum SoundEffect: UInt8, CaseIterable, CustomStringConvertible, Sendable {
@@ -1308,10 +1309,11 @@ private final class SoundEffectManager: @unchecked Sendable {
     var disposalAttempts = 0
   }
 
-  private static let preferredBufferFrameSize: UInt32 = 256
+  // At 48 kHz, 128 frames balances median playback latency (~5.6 ms) and CPU usage. Halving the buffer saves another
+  // ~2 ms but increases audio stack CPU usage by ~50%.
+  private static let preferredBufferFrameSize: UInt32 = 128
   private static let defaultMaximumFramesPerSlice: UInt32 = 4096
   private static let maximumSupportedFramesPerSlice: UInt32 = 8192
-  private static let idleStopDelay: Duration = .seconds(5)
   private static let timerLeeway: Duration = .milliseconds(250)
   private static let alertVolumeRefreshInterval: Duration = .seconds(1)
   private static let configurationRetryInterval: Duration = .seconds(2)
@@ -1320,11 +1322,12 @@ private final class SoundEffectManager: @unchecked Sendable {
   private static let maximumOrphanedOutputUnitDisposalAttempts = 5
 
   private let sourceBuffers: [AudioSourceBuffer]
+  private let idleStopDelay: Duration
   private let playbackQueue = DispatchSerialQueue(label: "\(Configuration.subsystem).playback", qos: .userInteractive)
   private let playbackQueueKey = DispatchSpecificKey<Void>()
   private var activeState: ActiveState?
 
-  init(soundFileDirectoryURL: URL) throws(Error) {
+  init(soundFileDirectoryURL: URL, idleStopDelay: Duration) throws(Error) {
     guard FileManager.default.fileExists(atPath: soundFileDirectoryURL.path(percentEncoded: false)) else {
       throw .soundFileDirectoryNotFound(path: soundFileDirectoryURL.path(percentEncoded: false))
     }
@@ -1352,6 +1355,8 @@ private final class SoundEffectManager: @unchecked Sendable {
         throw .failedToLoadSoundFile(soundEffect: soundEffect, path: soundFilePath, underlyingError: error)
       }
     }
+
+    self.idleStopDelay = idleStopDelay
 
     playbackQueue.setSpecific(key: playbackQueueKey, value: ())
 
@@ -1457,11 +1462,7 @@ private final class SoundEffectManager: @unchecked Sendable {
   }
 
   private func performOnPlaybackQueueSync<Result>(_ work: () -> Result) -> Result {
-    if DispatchQueue.getSpecific(key: playbackQueueKey) != nil {
-      return work()
-    }
-
-    return playbackQueue.sync(execute: work)
+    return DispatchQueue.getSpecific(key: playbackQueueKey) != nil ? work() : playbackQueue.sync(execute: work)
   }
 
   private func refreshAlertVolume(ignoringCooldown shouldIgnoreCooldown: Bool = false) {
@@ -1903,7 +1904,7 @@ private final class SoundEffectManager: @unchecked Sendable {
   }
 
   private func scheduleIdleStop(for session: DeviceSession) {
-    session.idleStopTimer.schedule(after: Self.idleStopDelay, leeway: Self.timerLeeway)
+    session.idleStopTimer.schedule(after: idleStopDelay, leeway: Self.timerLeeway)
   }
 
   private func stopOutputUnit() {
@@ -2172,9 +2173,9 @@ enum ClickSoundEffects {
   static func main() {
     Agent.run(subsystem: Configuration.subsystem, activationPolicy: .prohibited) {
       let soundEffectManager = try SoundEffectManager(
-        soundFileDirectoryURL: URL(filePath: Configuration.soundFileDirectoryPath, directoryHint: .isDirectory)
+        soundFileDirectoryURL: URL(filePath: Configuration.soundFileDirectoryPath, directoryHint: .isDirectory),
+        idleStopDelay: Configuration.idleStopDelay
       )
-
       return try ClickSoundController(soundEffectManager: soundEffectManager)
     }
   }

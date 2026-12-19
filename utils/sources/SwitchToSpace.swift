@@ -184,6 +184,8 @@ private final class SpaceSwitcher: AgentController {
     }
   }
 
+  private let spaceTransitionTimeout: Duration
+  private let spaceTransitionPollInterval: Duration
   private let skyLightFramework: SkyLightFramework
   private var scrollDirectionObservationTask: Task<Void, Never>?
   private var pendingSwitchRequest: SwitchRequest?
@@ -200,9 +202,11 @@ private final class SpaceSwitcher: AgentController {
     }
   }
 
-  init() throws {
+  init(spaceTransitionTimeout: Duration, spaceTransitionPollInterval: Duration) throws {
     try Permission.systemAndAppProtectionOverride.ensureGranted()
 
+    self.spaceTransitionTimeout = spaceTransitionTimeout
+    self.spaceTransitionPollInterval = spaceTransitionPollInterval
     self.skyLightFramework = try SkyLightFramework()
 
     self.scrollDirectionObservationTask = DistributedNotificationCenter.default().observe(
@@ -288,7 +292,7 @@ private final class SpaceSwitcher: AgentController {
       return
     }
 
-    self.switchTask = Task { [weak self, skyLightFramework] in
+    self.switchTask = Task { [weak self, skyLightFramework, spaceTransitionTimeout, spaceTransitionPollInterval] in
       defer {
         self?.pendingSwitchRequest = nil
         self?.switchTask = nil
@@ -303,7 +307,9 @@ private final class SpaceSwitcher: AgentController {
           try await Self.waitForSpaceTransition(
             to: switchRequest.targetSpaceID,
             on: switchRequest.displayIdentifier,
-            using: skyLightFramework
+            using: skyLightFramework,
+            timeout: spaceTransitionTimeout,
+            pollInterval: spaceTransitionPollInterval
           )
 
         } catch is CancellationError {
@@ -365,12 +371,14 @@ private final class SpaceSwitcher: AgentController {
   private static func waitForSpaceTransition(
     to targetSpaceID: SpaceID,
     on displayIdentifier: DisplayIdentifier,
-    using skyLightFramework: SkyLightFramework
+    using skyLightFramework: SkyLightFramework,
+    timeout: Duration,
+    pollInterval: Duration
   ) async throws {
-    let deadline = ContinuousClock.now + Configuration.spaceTransitionTimeout
+    let deadline = ContinuousClock.now + timeout
 
     while ContinuousClock.now < deadline {
-      try await Task.sleep(for: Configuration.spaceTransitionPollInterval)
+      try await Task.sleep(for: pollInterval)
 
       if skyLightFramework.displaySpaces(for: displayIdentifier)?.currentSpaceID == targetSpaceID {
         return
@@ -387,7 +395,10 @@ private final class SpaceSwitcher: AgentController {
 enum SwitchToSpace {
   static func main() {
     Agent.run(subsystem: Configuration.subsystem, activationPolicy: .prohibited) {
-      return try SpaceSwitcher()
+      return try SpaceSwitcher(
+        spaceTransitionTimeout: Configuration.spaceTransitionTimeout,
+        spaceTransitionPollInterval: Configuration.spaceTransitionPollInterval
+      )
     }
   }
 }

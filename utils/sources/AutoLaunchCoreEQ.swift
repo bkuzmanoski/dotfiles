@@ -22,17 +22,26 @@ private final class ApplicationManager: AgentController {
     let task: Task<Void, Never>
   }
 
-  private static var isApplicationRunning: Bool {
-    !NSRunningApplication.runningApplications(withBundleIdentifier: Configuration.applicationBundleIdentifier).isEmpty
-  }
-
+  private let targetDeviceNameSubstring: String
+  private let applicationBundleIdentifier: String
+  private let launchDelay: Duration
+  private let quitDelay: Duration
   private var defaultOutputDevice: AudioDevice?
   private var defaultOutputDeviceName: String?
   private var isTargetDeviceDefaultOutput = false
   private var pendingAction: PendingAction?
   private var defaultAudioDeviceObserver: DefaultAudioDeviceObserver?
 
-  init() {
+  init(
+    targetDeviceNameSubstring: String,
+    applicationBundleIdentifier: String,
+    launchDelay: Duration,
+    quitDelay: Duration
+  ) {
+    self.targetDeviceNameSubstring = targetDeviceNameSubstring
+    self.applicationBundleIdentifier = applicationBundleIdentifier
+    self.launchDelay = launchDelay
+    self.quitDelay = quitDelay
     self.defaultAudioDeviceObserver = DefaultAudioDeviceObserver(
       kind: .output,
       onServiceRestart: {
@@ -56,7 +65,7 @@ private final class ApplicationManager: AgentController {
     return [
       "Default output device: \(defaultOutputDevice.map { "\(defaultOutputDeviceName ?? "<unknown>") (\($0.id))" } ?? "<none>")",
       "Target device is default output: \(isTargetDeviceDefaultOutput)",
-      "Application running: \(Self.isApplicationRunning)",
+      "Application running: \(Self.isApplicationRunning(bundleIdentifier: applicationBundleIdentifier))",
       "Pending action: \(pendingAction.map { "\($0.action)" } ?? "<none>")"
     ]
   }
@@ -68,7 +77,7 @@ private final class ApplicationManager: AgentController {
     self.defaultOutputDeviceName = defaultOutputDeviceName
 
     let isTargetDeviceDefaultOutput =
-      defaultOutputDeviceName?.localizedCaseInsensitiveContains(Configuration.targetDeviceNameSubstring) == true
+      defaultOutputDeviceName?.localizedCaseInsensitiveContains(targetDeviceNameSubstring) == true
 
     guard isTargetDeviceDefaultOutput != self.isTargetDeviceDefaultOutput else {
       return
@@ -79,16 +88,16 @@ private final class ApplicationManager: AgentController {
     cancelPendingAction()
 
     if isTargetDeviceDefaultOutput {
-      scheduleAction(.launch, after: Configuration.launchDelay)
+      scheduleAction(.launch, after: launchDelay)
     } else {
-      scheduleAction(.quit, after: Configuration.quitDelay)
+      scheduleAction(.quit, after: quitDelay)
     }
   }
 
   private func scheduleAction(_ action: Action, after delay: Duration) {
     self.pendingAction = PendingAction(
       action: action,
-      task: Task { [weak self] in
+      task: Task { [weak self, applicationBundleIdentifier] in
         do {
           try await Task.sleep(for: delay)
         } catch {
@@ -101,7 +110,7 @@ private final class ApplicationManager: AgentController {
 
         self?.pendingAction = nil
 
-        await Self.perform(action)
+        await Self.perform(action, applicationBundleIdentifier: applicationBundleIdentifier)
       }
     )
   }
@@ -116,24 +125,24 @@ private final class ApplicationManager: AgentController {
     self.pendingAction = nil
   }
 
-  private static func perform(_ action: Action) async {
+  private static func perform(_ action: Action, applicationBundleIdentifier: String) async {
     switch action {
-    case .launch: await launchApplication()
-    case .quit: quitApplication()
+    case .launch: await launchApplication(bundleIdentifier: applicationBundleIdentifier)
+    case .quit: quitApplication(bundleIdentifier: applicationBundleIdentifier)
     }
   }
 
-  private static func launchApplication() async {
-    guard !isApplicationRunning else {
+  private static func isApplicationRunning(bundleIdentifier: String) -> Bool {
+    return !NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).isEmpty
+  }
+
+  private static func launchApplication(bundleIdentifier: String) async {
+    guard !isApplicationRunning(bundleIdentifier: bundleIdentifier) else {
       return
     }
 
-    guard
-      let applicationURL = NSWorkspace.shared.urlForApplication(
-        withBundleIdentifier: Configuration.applicationBundleIdentifier
-      )
-    else {
-      Log.error("Application with bundle identifier \(Configuration.applicationBundleIdentifier) not found.")
+    guard let applicationURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else {
+      Log.error("Application with bundle identifier \(bundleIdentifier) not found.")
       return
     }
 
@@ -147,10 +156,9 @@ private final class ApplicationManager: AgentController {
     }
   }
 
-  private static func quitApplication() {
-    for application in NSRunningApplication.runningApplications(
-      withBundleIdentifier: Configuration.applicationBundleIdentifier
-    ) where !application.terminate() {
+  private static func quitApplication(bundleIdentifier: String) {
+    for application in NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
+    where !application.terminate() {
       Log.error("Failed to quit application.")
     }
   }
@@ -160,7 +168,12 @@ private final class ApplicationManager: AgentController {
 enum AutoLaunchCoreEQ {
   static func main() {
     Agent.run(subsystem: Configuration.subsystem, activationPolicy: .prohibited) {
-      return ApplicationManager()
+      return ApplicationManager(
+        targetDeviceNameSubstring: Configuration.targetDeviceNameSubstring,
+        applicationBundleIdentifier: Configuration.applicationBundleIdentifier,
+        launchDelay: Configuration.launchDelay,
+        quitDelay: Configuration.quitDelay
+      )
     }
   }
 }
