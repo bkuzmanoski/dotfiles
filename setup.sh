@@ -634,6 +634,11 @@ defaults_write "${HOME}/Library/Group Containers/group.com.apple.notes/Library/P
 defaults_write com.apple.ActivityMonitor NSUserKeyEquivalents -dict-add "Filter Processes" "@f" # Map "Filter Processes" keyboard shortcut to ⌘F
 defaults_write com.apple.ActivityMonitor NSUserKeyEquivalents -dict-add "Find…" "\U0000"        # Remove keyboard shortcut for "Find…" (conflicts with ⌘F)
 
+defaults_write com.apple.AppleMultitouchTrackpad ActuateDetents -int 0                       # Turn off "Force Click and haptic feedback"
+defaults_write com.apple.AppleMultitouchTrackpad FirstClickThreshold -int 2                  # Set "Click" to "Firm"
+defaults_write com.apple.AppleMultitouchTrackpad ForceSuppressed -bool true                  # Turn off "Force Click and haptic feedback"
+defaults_write com.apple.AppleMultitouchTrackpad SecondClickThreshold -int 2                 # Set "Click" to "Firm"
+defaults_write com.apple.AppleMultitouchTrackpad TrackpadThreeFingerTapGesture -int 2        # Set "Look up & data detectors" to "Tap with three fingers" (replaces Force Click when it's off)
 defaults_write com.apple.AppleMultitouchTrackpad TrackpadThreeFingerHorizSwipeGesture -int 0 # Disable three-finger swipe gesture for switching between full-screen applications
 defaults_write com.apple.AppleMultitouchTrackpad TrackpadThreeFingerVertSwipeGesture -int 0  # Disable three-finger swipe gesture for Mission Control and App Exposé
 
@@ -658,6 +663,8 @@ add_app_to_dock "/Applications/Google Chrome.app"
 add_app_to_dock "/Applications/Figma.app"
 add_app_to_dock "/Applications/Visual Studio Code.app"
 add_app_to_dock "/Applications/Ghostty.app"
+
+defaults_write com.apple.driver.AppleBluetoothMultitouch.trackpad TrackpadThreeFingerTapGesture -int 2 # Set "Look up & data detectors" to "Tap with three fingers"
 
 defaults_write com.apple.finder _FXShowPosixPathInTitle -bool true
 defaults_write com.apple.finder _FXSortFoldersFirst -bool true
@@ -724,9 +731,10 @@ defaults_write NSGlobalDomain AppleReduceDesktopTinting -bool true # Don't tint 
 defaults_write NSGlobalDomain AppleShowAllExtensions -bool true
 defaults_write NSGlobalDomain AppleShowAllFiles -bool true
 defaults_write NSGlobalDomain AppleShowScrollBars -string "WhenScrolling"
-defaults_write NSGlobalDomain com.apple.trackpad.forceClick -bool false # Disable Dictionary lookup with force click on Trackpad
-defaults_write NSGlobalDomain InitialKeyRepeat -int 15                  # Decrease delay before key starts repeating
-defaults_write NSGlobalDomain KeyRepeat -int 2                          # Increase key repeat rate
+defaults_write NSGlobalDomain com.apple.trackpad.forceClick -bool false                     # Don't use Force Click for "Look up & data detectors"
+defaults_write --currentHost NSGlobalDomain com.apple.trackpad.threeFingerTapGesture -int 2 # Set "Look up & data detectors" to "Tap with three fingers"
+defaults_write NSGlobalDomain InitialKeyRepeat -int 15                                      # Decrease delay before key starts repeating
+defaults_write NSGlobalDomain KeyRepeat -int 2                                              # Increase key repeat rate
 defaults_write NSGlobalDomain NSAppleMenuAllowedItems -array \
   -int 0 \
   -int 1936680564 \
