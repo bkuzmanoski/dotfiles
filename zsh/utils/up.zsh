@@ -113,6 +113,11 @@ function brewup() {
     return 1
   fi
 
+  if ! brew bundle --global cleanup --force --zap; then
+    print -u2 "\nbrew bundle cleanup failed."
+    return 1
+  fi
+
   if ! brew autoremove; then
     print -u2 "\nbrew autoremove failed."
     return 1
@@ -122,8 +127,6 @@ function brewup() {
     print -u2 "\nbrew cleanup failed."
     return 1
   fi
-
-  brew bundle --global cleanup 2>&1 | awk 'NR==1 {printf "\n"} {print}'
 
   _update_timestamps "brew_last_update"
 }
