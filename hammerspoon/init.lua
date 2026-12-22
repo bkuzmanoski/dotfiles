@@ -110,15 +110,15 @@ modules.moveWindowToScreen = require("modules/move_window_to_screen").init({
   topOffset = settings.screenTopOffset,
   padding = settings.windowPadding,
   hotkeys = {
-    moveOneScreenNorth = { modifiers = { "option", "command" }, key = "up" },
-    moveOneScreenSouth = { modifiers = { "option", "command" }, key = "down" },
+    moveOneScreenNorth = { modifiers = { "option", "shift", "command" }, key = "up" },
+    moveOneScreenSouth = { modifiers = { "option", "shift", "command" }, key = "down" },
     moveOneScreenEast = { modifiers = { "option", "shift", "command" }, key = "right" },
     moveOneScreenWest = { modifiers = { "option", "shift", "command" }, key = "left" }
   }
 })
 modules.focusWindow = require("modules/focus_window").init({
   hotkeys = {
-    frontmost = { modifiers = { "shift", "command" }, key = "return" },
+    frontmost = { modifiers = settings.hyperKey, key = "return" },
     left = { modifiers = settings.hyperKey, key = "[" },
     right = { modifiers = settings.hyperKey, key = "]" }
   },
