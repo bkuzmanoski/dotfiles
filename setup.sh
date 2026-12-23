@@ -534,42 +534,25 @@ else
   log --warning "Xcode is not installed, skipping Xcode developer directory setup"
 fi
 
+source "${SCRIPT_DIR}/zsh/utils/up.zsh"
+
 log --info "Setting up Node.js..."
 
-if command -v fnm >/dev/null; then
-  typeset fnm_env
+typeset fnm_env
 
-  if fnm_env="$(fnm env --shell zsh)"; then
-    eval "${fnm_env}"
+if fnm_env="$(fnm env --shell zsh)"; then
+  eval "${fnm_env}"
 
-    if ! command -v node >/dev/null; then
-      log --info "Installing Node LTS..."
-
-      if fnm install --lts --use; then
-        typeset node_version
-        node_version="$(fnm current)"
-
-        if [[ -z "${node_version}" || "${node_version}" == "none" ]] || ! fnm default "${node_version}"; then
-          log --error "Failed to set Node ${node_version:-LTS} as default"
-        fi
-
-        rehash
-      else
-        log --error "Node LTS installation failed"
-      fi
-    fi
-  else
-    log --error "Failed to initialize fnm environment"
+  if ! fnmup; then
+    log --error "Node.js setup failed"
   fi
 else
-  log --error "fnm is not installed, skipping Node.js setup"
+  log --error "Failed to initialize fnm environment, skipping Node.js setup"
 fi
 
 log --info "Installing Cargo packages..."
 
 export PATH="/opt/homebrew/opt/rustup/bin:${HOME}/.cargo/bin:${PATH}"
-
-source "${SCRIPT_DIR}/zsh/utils/up.zsh"
 
 if ! cargoup; then
   log --error "Cargo package installation failed"
