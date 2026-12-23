@@ -1,6 +1,6 @@
 function ci() {
   function print_usage() {
-    command cat <<-"EOF"
+    command cat <<-'EOF'
 			Usage:
 			  ci [options] <image|directory> ...
 

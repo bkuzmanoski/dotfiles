@@ -1,6 +1,6 @@
 function udmg() {
   function print_usage() {
-    command cat <<-"EOF"
+    command cat <<-'EOF'
 			Usage:
 			  udmg [options]
 

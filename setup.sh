@@ -822,7 +822,7 @@ set_system_hotkey 65 "false" 32 49 1572864      # Disable Show Finder search win
 
 defaults_write pbs NSServicesStatus -dict-add "com.apple.Terminal - Search man Page Index in Terminal - searchManPages" "<dict><key>key_equivalent</key><string></string></dict>" # Remove keyboard shortcut for "Search man Page Index in Terminal" service
 
-write_file "${HOME}/Library/DefaultKeyBinding.dict" <<-"EOF"
+write_file "${HOME}/Library/DefaultKeyBinding.dict" <<-'EOF'
 	{
 	  "@\U007F" = (
 	    "moveToBeginningOfLineAndModifySelection:",
@@ -840,7 +840,7 @@ set_wallpaper "${SCRIPT_DIR}/wallpapers/Solid Gray Dynamic.heic"
 log --info "Setting app defaults..."
 
 quit_app ai.elementlabs.lmstudio
-apply_json_values "${HOME}/.lmstudio/settings.json" <<-"EOF"
+apply_json_values "${HOME}/.lmstudio/settings.json" <<-'EOF'
 	{
 	  "chat": {
 	    "useShiftEnterToSendMessage": true,
@@ -863,7 +863,7 @@ apply_json_values "${HOME}/.lmstudio/settings.json" <<-"EOF"
 EOF
 
 if initialize_app com.1password.1password "${HOME}/Library/Group Containers/2BUA8C4S2C.com.1password"; then
-  apply_json_values "${HOME}/Library/Group Containers/2BUA8C4S2C.com.1password/Library/Application Support/1Password/Data/settings/settings.json" <<-"EOF"
+  apply_json_values "${HOME}/Library/Group Containers/2BUA8C4S2C.com.1password/Library/Application Support/1Password/Data/settings/settings.json" <<-'EOF'
 		{
 		  "appearance.interfaceDensity": "compact",
 		  "developers.experience.activityLog.enabled": true,
@@ -878,7 +878,7 @@ fi
 
 quit_app com.anthropic.claudefordesktop
 apply_json_values "${HOME}/.claude/settings.json" '{"idleCompaction": false, "outputStyle": "Concise"}'
-apply_json_values "${HOME}/Library/Application Support/Claude/claude_desktop_config.json" <<-"EOF"
+apply_json_values "${HOME}/Library/Application Support/Claude/claude_desktop_config.json" <<-'EOF'
 	{
 	  "preferences": {
 	    "chicagoEnabled": true,

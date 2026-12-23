@@ -1,6 +1,6 @@
 function oi() {
   function print_usage() {
-    command cat <<-"EOF"
+    command cat <<-'EOF'
 			Usage:
 			  oi [options] <image|directory> ...
 

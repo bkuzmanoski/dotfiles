@@ -1,6 +1,6 @@
 function cv() {
   function print_usage() {
-    command cat <<-"EOF"
+    command cat <<-'EOF'
 			Usage:
 			  cv [options] <video|directory> ...
 
