@@ -849,6 +849,8 @@ apply_json_values "${HOME}/Library/Application Support/Claude/claude_desktop_con
 	}
 EOF
 
+defaults_write com.apple.dt.DeviceKit alwaysSimulateHardwareKeyboard -bool true # Turn on "Simulate hardware keyboard by default" in Device Hub
+
 defaults_write com.apple.dt.Xcode IDEBuildLocationStyle -string "Custom"
 defaults_write com.apple.dt.Xcode IDECustomBuildIntermediatesPath -string "Build/Intermediates.noindex"
 defaults_write com.apple.dt.Xcode IDECustomBuildLocationType -string "RelativeToDerivedData"
