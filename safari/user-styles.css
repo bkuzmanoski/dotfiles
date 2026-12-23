@@ -66,7 +66,7 @@ ytd-masthead #end *,
 #guide-renderer yt-icon,
 ytd-guide-section-renderer > h3,
 #footer,
-ytd-mini-guide-entry-renderer:has(a[title="Shorts"]),
+ytd-mini-guide-entry-renderer:has(a[href^="/shorts"]),
 ytd-guide-entry-renderer:has(
   a:is(
     [title="Shorts"],
@@ -74,18 +74,33 @@ ytd-guide-entry-renderer:has(
     [title="Your videos"],
     [title="Downloads"],
     [title="Show more"],
+    [href*="music.youtube.com"],
+    [href*="youtubekids.com"],
     [href*="/feed/storefront"],
+    [href="/labs"],
     [href="/gaming"],
-    [href="/feed/hype"]
+    [href="/feed/hype"],
+    [href="/reporthistory"]
   )
 ),
-#items:has(a[href="/feed/subscriptions"])
-  > :is(ytd-guide-entry-renderer, ytd-guide-collapsible-entry-renderer),
-ytd-guide-section-renderer:has(
-  a:is([href*="youtubekids.com"], [href="/reporthistory"])
-),
+ytd-guide-collapsible-section-entry-renderer:has(> #header a[href="/feed/you"])
+  > #header,
+ytd-guide-collapsible-section-entry-renderer:has(
+    > #header a[href="/feed/subscriptions"]
+  )
+  :is(#expander-collapser-button, #section-items-wrapper),
+ytd-guide-collapsible-section-entry-renderer:has(> #header a[title="More"]),
+ytd-guide-collapsible-section-entry-renderer #section-items::before,
 .ytListItemViewModelHost:has(
-  a:is([href="/feed/downloads"], [href="/feed/you"])
+  a:is(
+    [href="/feed/downloads"],
+    [href="/feed/you"],
+    [href*="music.youtube.com"],
+    [href*="youtubekids.com"],
+    [href*="/feed/storefront"],
+    [href="/labs"],
+    [href="/gaming"]
+  )
 ),
 .ytListItemViewModelHost:not(yt-dialog-view-model *):has(a[href*="/channel"]),
 #teaser-carousel {
@@ -102,8 +117,30 @@ ytd-guide-section-renderer:has(
   padding-top: 0 !important;
 }
 
-#section-items > ytd-guide-entry-renderer:not(:last-child) {
-  margin-bottom: 4px;
+#sections #items > ytd-guide-entry-renderer {
+  margin-bottom: 0 !important;
+}
+
+#section-items > ytd-guide-entry-renderer,
+ytd-guide-collapsible-section-entry-renderer > #header {
+  margin-block: 4px 0 !important;
+}
+
+ytd-guide-collapsible-section-entry-renderer #section-items {
+  padding-left: 0 !important;
+  margin-left: 0 !important;
+}
+
+ytd-guide-collapsible-section-entry-renderer:has(> #header a[href="/feed/you"])
+  > #section-items-wrapper {
+  grid-template-rows: 1fr !important;
+  visibility: visible !important;
+}
+
+ytd-guide-collapsible-section-entry-renderer:has(> #header a[href="/feed/you"])
+  #section-items
+  > * {
+  opacity: 1 !important;
 }
 
 tp-yt-app-drawer ytd-guide-entry-renderer yt-formatted-string {
