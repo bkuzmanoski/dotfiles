@@ -4,8 +4,8 @@ readonly UPDATE_TASKS=(
   # emoji|description|timestamp_file|update_command
   "🧩|zsh plugins|${UPDATE_TIMESTAMPS_DIR}/zsh_plugins_last_update|zshup"
   "🍺|brew|${UPDATE_TIMESTAMPS_DIR}/brew_last_update|brewup"
-  "🔨|built packages|${UPDATE_TIMESTAMPS_DIR}/build_last_update|buildup"
   "📦|cargo|${UPDATE_TIMESTAMPS_DIR}/cargo_last_update|cargoup"
+  "🔨|built packages|${UPDATE_TIMESTAMPS_DIR}/build_last_update|buildup"
   "🟢|fnm|${UPDATE_TIMESTAMPS_DIR}/fnm_last_update|fnmup"
 )
 
