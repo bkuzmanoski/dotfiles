@@ -1,0 +1,8 @@
+# Format: <provider>[|<source>[|<skill_names>]]
+# Providers:
+#   xcode  - Apple developer skills bundled with Xcode
+#   npx    - skills.sh / GitHub packages via `npx skills add`
+#   local  - Local skills under ~/.dotfiles (or an absolute path)
+
+xcode
+npx|blader/humanizer

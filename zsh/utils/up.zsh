@@ -7,6 +7,7 @@ readonly UPDATE_TASKS=(
   "📦|cargo|${UPDATE_TIMESTAMPS_DIR}/cargo_last_update|cargoup"
   "🔨|built packages|${UPDATE_TIMESTAMPS_DIR}/build_last_update|buildup"
   "🟢|fnm|${UPDATE_TIMESTAMPS_DIR}/fnm_last_update|fnmup"
+  "🛠️|skills|${UPDATE_TIMESTAMPS_DIR}/skills_last_update|skillsup"
 )
 
 function _update_timestamps() {
@@ -405,6 +406,14 @@ function fnmup() {
       read -r "confirm?Proceed? (y/N) "
 
       if [[ "${confirm}" =~ ^[Yy]$ ]]; then
+        if ! fnm use "${latest_version}"; then
+          print -u2 "\nFailed to switch to Node ${latest_version}."
+          return 1
+        fi
+
+        rehash
+        print
+
         local version
 
         for version in "${old_versions[@]}"; do
@@ -424,6 +433,290 @@ function fnmup() {
   fi
 
   _update_timestamps "fnm_last_update"
+}
+
+function skillsup() {
+  setopt localoptions extendedglob
+
+  local skillsfile_path="${HOME}/.dotfiles/Skillsfile"
+  local shared_dir="${HOME}/.agents/skills"
+  local -a client_targets=(
+    # client_dir|relative_target
+    "${HOME}/.claude/skills|../../.agents/skills"
+    "${HOME}/.gemini/config/skills|../../../.agents/skills"
+  )
+
+  if [[ ! -f "${skillsfile_path}" ]]; then
+    print -u2 -P "%BSkillsfile%b not found."
+    return 1
+  fi
+
+  if ! command mkdir -p "${shared_dir}"; then
+    print -ru2 -- "Error: Failed to create \"${shared_dir}\"."
+    return 1
+  fi
+
+  local entries=(${(f)"$(<${skillsfile_path})"})
+  entries=(${entries##[[:space:]]#})
+  entries=(${entries%%[[:space:]]#})
+  entries=(${entries:#[[:space:]]#\#*})
+  entries=(${entries:#[[:space:]]#})
+
+  local entry_count=${#entries[@]}
+  local -i i
+  local -i failed_count=0
+  local -i npx_missing_reported=0
+  local local_source
+  local shared_link
+
+  if ((entry_count == 0)); then
+    print "No skill entries found.\n"
+  fi
+
+  for ((i = 1; i <= entry_count; i++)); do
+    local parts=("${(@s:|:)entries[i]}")
+    parts=("${parts[@]##[[:space:]]#}")
+    parts=("${parts[@]%%[[:space:]]#}")
+
+    local provider="${parts[1]}"
+    local source="${parts[2]}"
+    local skill_names="${parts[3]}"
+
+    if [[ -z "${provider}" ]] || ((${#parts[@]} > 3)); then
+      print -ru2 -- "Invalid Skillsfile entry: ${entries[i]}"
+
+      ((failed_count++))
+
+      continue
+    fi
+
+    case "${provider}" in
+    xcode)
+      if ((${#parts[@]} > 1)); then
+        print -ru2 -- "Invalid Skillsfile entry: ${entries[i]}"
+
+        ((failed_count++))
+
+        continue
+      fi
+
+      if ! command -v xcrun >/dev/null || ! xcrun --find agent >/dev/null 2>&1; then
+        print -u2 -P "%Bxcrun agent%b is not available (requires Xcode)."
+
+        ((failed_count++))
+
+        continue
+      fi
+
+      print -P "Exporting %BApple developer skills%b...\n"
+
+      if ! xcrun agent skills export --output-dir "${shared_dir}" --replace-existing; then
+        print -u2 "\nFailed to export Apple developer skills."
+        ((failed_count++))
+      fi
+      ;;
+    npx)
+      if [[ -z "${source}" ]]; then
+        print -ru2 -- "Invalid Skillsfile entry: ${entries[i]}"
+
+        ((failed_count++))
+
+        continue
+      fi
+
+      if ! command -v npx >/dev/null; then
+        if ((npx_missing_reported == 0)); then
+          print -u2 -P "%Bnpx%b is not installed."
+          npx_missing_reported=1
+        fi
+
+        ((failed_count++))
+
+        continue
+      fi
+
+      # The global `universal` target installs into ~/.agents/skills/, leaving harness symlinks to the loop below.
+      local -a npx_command=(
+        npx --yes skills add "${source}"
+        --global
+        --agent universal
+        --yes
+        --no-config
+        --no-telemetry
+      )
+
+      if [[ -n "${skill_names}" ]]; then
+        local -a requested_skills=("${(@s:,:)skill_names}")
+        requested_skills=(${requested_skills##[[:space:]]#})
+        requested_skills=(${requested_skills%%[[:space:]]#})
+        requested_skills=(${requested_skills:#[[:space:]]#})
+
+        if ((${#requested_skills[@]} > 0)); then
+          npx_command+=(--skill "${requested_skills[@]}")
+        fi
+      fi
+
+      print -P "Updating %B${source}%b...\n"
+
+      if ! "${npx_command[@]}"; then
+        print -u2 "\nFailed to update skills from \"${source}\"."
+        ((failed_count++))
+      fi
+      ;;
+    local)
+      if [[ -z "${source}" ]] || ((${#parts[@]} > 2)); then
+        print -ru2 -- "Invalid Skillsfile entry: ${entries[i]}"
+
+        ((failed_count++))
+
+        continue
+      fi
+
+      local_source="${source}"
+
+      if [[ "${local_source}" != /* ]]; then
+        local_source="${HOME}/.dotfiles/${local_source}"
+      fi
+
+      local_source="${local_source:a}"
+
+      if [[ ! -f "${local_source}/SKILL.md" ]]; then
+        print -ru2 -- "Error: Local skill \"${local_source}\" does not contain SKILL.md."
+
+        ((failed_count++))
+
+        continue
+      fi
+
+      shared_link="${shared_dir}/${local_source:t}"
+
+      if [[ "${shared_link}" -ef "${local_source}" ]]; then
+        continue
+      fi
+
+      if [[ -L "${shared_link}" && ! -e "${shared_link}" ]]; then
+        if ! unlink "${shared_link}"; then
+          print -ru2 -- "Error: Failed to remove dangling symlink \"${shared_link}\"."
+
+          ((failed_count++))
+
+          continue
+        fi
+      elif [[ -e "${shared_link}" ]]; then
+        print -ru2 -- "Skipping existing path: \"${shared_link}\""
+
+        ((failed_count++))
+
+        continue
+      fi
+
+      if ! ln -s "${local_source}" "${shared_link}"; then
+        print -ru2 -- "Error: Failed to link local skill \"${local_source}\"."
+
+        ((failed_count++))
+
+        continue
+      fi
+
+      print -P "Linked local skill %B${local_source:t}%b."
+      ;;
+    *)
+      print -ru2 -- "Unknown Skillsfile provider \"${provider}\": ${entries[i]}"
+
+      ((failed_count++))
+
+      continue
+      ;;
+    esac
+
+    print
+  done
+
+  local target
+  local skill_dir
+  local link_path
+  local link_target
+  local resolved_target
+  local -i added_count=0
+  local -i pruned_count=0
+  local -i conflict_count=0
+
+  for target in "${client_targets[@]}"; do
+    local parts=("${(@s:|:)target}")
+    local client_dir="${parts[1]}"
+    local relative_dir="${parts[2]}"
+
+    if ! command mkdir -p "${client_dir}"; then
+      print -ru2 -- "Error: Failed to create \"${client_dir}\"."
+      return 1
+    fi
+
+    # Only prune dangling symlinks directly inside the client's skills folder that target ~/.agents/skills.
+    for link_path in "${client_dir}"/*(N@^D); do
+      if [[ -e "${link_path}" ]]; then
+        continue
+      fi
+
+      if ! link_target="$(readlink "${link_path}")"; then
+        print -ru2 -- "Error: Failed to read symlink \"${link_path}\"."
+
+        ((failed_count++))
+
+        continue
+      fi
+
+      if [[ "${link_target}" == /* ]]; then
+        resolved_target="${link_target:a}"
+      else
+        resolved_target="${client_dir}/${link_target}"
+        resolved_target="${resolved_target:a}"
+      fi
+
+      if [[ "${resolved_target}" != "${shared_dir:a}/"* && "${resolved_target}" != "${shared_dir:A}/"* ]]; then
+        continue
+      fi
+
+      if ! unlink "${link_path}"; then
+        print -ru2 -- "Error: Failed to remove dangling symlink \"${link_path}\"."
+        return 1
+      fi
+
+      ((pruned_count++))
+    done
+
+    for skill_dir in "${shared_dir}"/*(N-/^D); do
+      if [[ ! -f "${skill_dir}/SKILL.md" ]]; then
+        continue
+      fi
+
+      link_path="${client_dir}/${skill_dir:t}"
+
+      if [[ "${link_path}" -ef "${skill_dir}" ]]; then
+        continue
+      fi
+
+      if [[ -e "${link_path}" || -L "${link_path}" ]]; then
+        print -ru2 -- "Skipping existing path: \"${link_path}\""
+        ((conflict_count++))
+        continue
+      fi
+
+      if ! ln -s "${relative_dir}/${skill_dir:t}" "${link_path}"; then
+        print -ru2 -- "Error: Failed to link \"${link_path}\"."
+        return 1
+      fi
+
+      ((added_count++))
+    done
+  done
+
+  print "Skill links: ${added_count} added, ${pruned_count} pruned, ${conflict_count} conflicts."
+
+  if ((failed_count > 0 || conflict_count > 0)); then
+    return 1
+  fi
+
+  _update_timestamps "skills_last_update"
 }
 
 function up() {

@@ -514,6 +514,57 @@ if ! (
   exit 1
 fi
 
+if [[ -d "/Applications/Xcode.app/Contents/Developer" ]]; then
+  if [[ "$(xcode-select -p 2>/dev/null)" != "/Applications/Xcode.app/Contents/Developer" ]]; then
+    log --info "Selecting Xcode developer directory..."
+
+    if ! sudo xcode-select -s "/Applications/Xcode.app/Contents/Developer"; then
+      log --error "Failed to select Xcode developer directory"
+    fi
+  fi
+
+  if ! xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1; then
+    log --info "Completing Xcode first-launch setup..."
+
+    if ! sudo xcodebuild -license accept || ! sudo xcodebuild -runFirstLaunch; then
+      log --error "Xcode first-launch setup failed"
+    fi
+  fi
+else
+  log --warning "Xcode is not installed, skipping Xcode developer directory setup"
+fi
+
+log --info "Setting up Node.js..."
+
+if command -v fnm >/dev/null; then
+  typeset fnm_env
+
+  if fnm_env="$(fnm env --shell zsh)"; then
+    eval "${fnm_env}"
+
+    if ! command -v node >/dev/null; then
+      log --info "Installing Node LTS..."
+
+      if fnm install --lts --use; then
+        typeset node_version
+        node_version="$(fnm current)"
+
+        if [[ -z "${node_version}" || "${node_version}" == "none" ]] || ! fnm default "${node_version}"; then
+          log --error "Failed to set Node ${node_version:-LTS} as default"
+        fi
+
+        rehash
+      else
+        log --error "Node LTS installation failed"
+      fi
+    fi
+  else
+    log --error "Failed to initialize fnm environment"
+  fi
+else
+  log --error "fnm is not installed, skipping Node.js setup"
+fi
+
 log --info "Installing Cargo packages..."
 
 export PATH="/opt/homebrew/opt/rustup/bin:${HOME}/.cargo/bin:${PATH}"
@@ -528,6 +579,12 @@ log --info "Building packages from source..."
 
 if ! buildup; then
   log --error "Package build failed"
+fi
+
+log --info "Installing agent skills..."
+
+if ! skillsup; then
+  log --error "Agent skills installation failed"
 fi
 
 # ======================================================================================================================
