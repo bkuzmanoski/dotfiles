@@ -592,6 +592,9 @@ private struct SpaceIndicatorView: View {
             .shadow(color: .black.opacity(0.3), radius: 1, x: 0, y: 0.5)
           }
         }
+        // Flatten before applying opacity; otherwise the shadow of a lone icon causes RenderBox to apply opacity twice
+        // in the menu bar's mirrored status items, briefly dimming inactive icons when switching spaces.
+        .compositingGroup()
         .opacity(space.isCurrent ? 1 : 0.5)
         .animation(.snappy(duration: 0.2), value: space.isCurrent)
       }
