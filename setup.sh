@@ -775,6 +775,7 @@ defaults_write NSGlobalDomain com.apple.trackpad.forceClick -bool false         
 defaults_write --currentHost NSGlobalDomain com.apple.trackpad.threeFingerTapGesture -int 2 # Set "Look up & data detectors" to "Tap with three fingers"
 defaults_write NSGlobalDomain InitialKeyRepeat -int 15                                      # Decrease delay before key starts repeating
 defaults_write NSGlobalDomain KeyRepeat -int 2                                              # Increase key repeat rate
+defaults_write NSGlobalDomain MenuBarShowMenuItemsOnHover -bool true
 defaults_write NSGlobalDomain NSAppleMenuAllowedItems -array \
   -int 0 \
   -int 1936680564 \
