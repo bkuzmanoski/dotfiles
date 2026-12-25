@@ -434,8 +434,6 @@ private struct SystemUsageSampler {
         return .zero
       }
 
-      let interfaceListBuffer = interfaceListBuffer
-
       var byteCounts = TransferByteCounts.zero
 
       interfaceListBuffer.withUnsafeBytes { bytes in

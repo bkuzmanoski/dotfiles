@@ -1767,7 +1767,7 @@ private final class SoundEffectManager: @unchecked Sendable {
     requiredFramesPerSlice: UInt32? = nil,
     startWithTriggers initialTriggers: [PlaybackTrigger]? = nil
   ) throws {
-    precondition(session.outputUnit == nil, "Existing output unit must be disposed before rebuilding.")
+    precondition(session.outputUnit == nil, "Existing output unit must be disposed before rebuilding")
 
     let resolvedSampleRate = try sampleRate ?? session.device.nominalSampleRate
 
