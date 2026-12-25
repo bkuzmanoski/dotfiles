@@ -72,6 +72,7 @@ cask "lumarylabsllc/tap/lumary-audio", trusted: true
 cask "lumarylabsllc/tap/lumary-cam", trusted: true
 cask "mitmproxy"
 cask "opendisplay"
+cask "raycast-agents"
 cask "raycast"
 cask "saffsanity/sill/sill", trusted: true
 cask "sf-symbols"
