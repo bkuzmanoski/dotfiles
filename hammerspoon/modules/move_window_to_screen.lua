@@ -32,7 +32,7 @@ local function moveWindow(getterName)
   end
 
   local sourceScreen = window:screen()
-  local targetScreen = sourceScreen and sourceScreen[getterName](sourceScreen)
+  local targetScreen = sourceScreen and sourceScreen[getterName](sourceScreen, nil, true)
 
   if not targetScreen then
     return
