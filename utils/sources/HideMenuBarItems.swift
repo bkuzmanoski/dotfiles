@@ -550,25 +550,17 @@ private enum MenuBarAgentLayoutInspector {
     let screen: NSScreen
     let notchXRange: ClosedRange<Int>?
     let visibleStatusItemsMinX: CGFloat
-    let reservedLiveActivityItemsSpan: CGFloat
     let hasOwnStatusItemsInOverflow: Bool
-  }
-
-  private struct ScreenDescriptor: Sendable {
-    let displayIdentifier: DisplayIdentifier?
-    let notchXRange: ClosedRange<Int>?
   }
 
   private struct MenuBarWindowSnapshot {
     let overflowIndicatorFrames: [CGRect]
-    let liveActivityItemFrames: [CGRect]
     let ownStatusItemFrames: [CGRect]
     let otherStatusItemFrames: [CGRect]
   }
 
   private struct MenuBarWindowMeasurement: Sendable {
     let visibleStatusItemsMinX: CGFloat
-    let reservedLiveActivityItemsSpan: CGFloat
     let hasOwnStatusItemsInOverflow: Bool
   }
 
@@ -610,26 +602,19 @@ private enum MenuBarAgentLayoutInspector {
         }
 
         let screens = NSScreen.screens
-
-        let screenDescriptors = screens.map {
-          ScreenDescriptor(
-            displayIdentifier: $0.displayIdentifier,
-            notchXRange: $0.localNotchFrame.map { Int($0.minX.rounded(.down))...Int($0.maxX.rounded(.up)) }
-          )
-        }
-
+        let displayIdentifiers = screens.map(\.displayIdentifier)
         let widthCounts = ownStatusItemWidthCounts()
         let menuBarWindowMeasurements = try await measureMenuBarWindows(
           menuBarAgentProcessIdentifier: menuBarAgent.processIdentifier,
-          screenDescriptors: screenDescriptors,
+          displayIdentifiers: displayIdentifiers,
           ownStatusItemWidthCounts: widthCounts,
           using: skyLightFramework
         )
         let menuBarLayouts = screens.indices.compactMap { screenIndex -> MenuBarLayout? in
-          let screenDescriptor = screenDescriptors[screenIndex]
+          let screen = screens[screenIndex]
 
           guard
-            let displayIdentifier = screenDescriptor.displayIdentifier,
+            let displayIdentifier = displayIdentifiers[screenIndex],
             let measurement = menuBarWindowMeasurements[screenIndex]
           else {
             return nil
@@ -637,10 +622,9 @@ private enum MenuBarAgentLayoutInspector {
 
           return MenuBarLayout(
             displayIdentifier: displayIdentifier,
-            screen: screens[screenIndex],
-            notchXRange: screenDescriptor.notchXRange,
+            screen: screen,
+            notchXRange: screen.localNotchFrame.map { Int($0.minX.rounded(.down))...Int($0.maxX.rounded(.up)) },
             visibleStatusItemsMinX: measurement.visibleStatusItemsMinX,
-            reservedLiveActivityItemsSpan: measurement.reservedLiveActivityItemsSpan,
             hasOwnStatusItemsInOverflow: measurement.hasOwnStatusItemsInOverflow
           )
         }
@@ -676,7 +660,7 @@ private enum MenuBarAgentLayoutInspector {
   @concurrent
   private static func measureMenuBarWindows(
     menuBarAgentProcessIdentifier: pid_t,
-    screenDescriptors: [ScreenDescriptor],
+    displayIdentifiers: [DisplayIdentifier?],
     ownStatusItemWidthCounts: [Int: Int],
     using skyLightFramework: SkyLightFramework
   ) async throws -> [Int: MenuBarWindowMeasurement] {
@@ -698,7 +682,7 @@ private enum MenuBarAgentLayoutInspector {
         // Some displays have more than one menu bar window; they contain the same items.
         guard
           let displayIdentifier = skyLightFramework.displayIdentifier(forWindow: menuBarWindowID),
-          let matchedScreenIndex = screenDescriptors.firstIndex(where: { $0.displayIdentifier == displayIdentifier }),
+          let matchedScreenIndex = displayIdentifiers.firstIndex(of: displayIdentifier),
           measurements[matchedScreenIndex] == nil
         else {
           continue
@@ -726,11 +710,10 @@ private enum MenuBarAgentLayoutInspector {
         measurements[matchedScreenIndex] = try measure(
           menuBarWindowSnapshot,
           inMenuBarWindowFrame: menuBarWindowFrame,
-          notchXRange: screenDescriptors[matchedScreenIndex].notchXRange,
           ownStatusItemWidthCounts: ownStatusItemWidthCounts
         )
 
-        if measurements.count == screenDescriptors.count {
+        if measurements.count == displayIdentifiers.count {
           break
         }
       }
@@ -748,7 +731,6 @@ private enum MenuBarAgentLayoutInspector {
   private static func menuBarWindowSnapshot(from menuBarWindow: AXUIElement) throws -> MenuBarWindowSnapshot {
     let processIdentifier = ProcessInfo.processInfo.processIdentifier
     var overflowIndicatorFrames: [CGRect] = []
-    var liveActivityItemFrames: [CGRect] = []
     var ownStatusItemFrames: [CGRect] = []
     var otherStatusItemFrames: [CGRect] = []
 
@@ -773,8 +755,8 @@ private enum MenuBarAgentLayoutInspector {
         continue
       }
 
-      if (attributes[.subrole] as? String) == liveActivityItemAXSubrole {
-        liveActivityItemFrames.append(frame)
+      // Exclude Live Activity items so transient items do not shift `visibleStatusItemsMinX` leftward.
+      guard (attributes[.subrole] as? String) != liveActivityItemAXSubrole else {
         continue
       }
 
@@ -790,7 +772,6 @@ private enum MenuBarAgentLayoutInspector {
 
     return MenuBarWindowSnapshot(
       overflowIndicatorFrames: overflowIndicatorFrames,
-      liveActivityItemFrames: liveActivityItemFrames,
       ownStatusItemFrames: ownStatusItemFrames,
       otherStatusItemFrames: otherStatusItemFrames
     )
@@ -799,7 +780,6 @@ private enum MenuBarAgentLayoutInspector {
   private static func measure(
     _ menuBarWindowSnapshot: MenuBarWindowSnapshot,
     inMenuBarWindowFrame menuBarWindowFrame: CGRect,
-    notchXRange: ClosedRange<Int>?,
     ownStatusItemWidthCounts: [Int: Int]
   ) throws -> MenuBarWindowMeasurement {
     // Until MenuBarAgent applies this process's latest status item widths, they report prior widths or stale
@@ -829,28 +809,6 @@ private enum MenuBarAgentLayoutInspector {
       throw Error.layoutNotSettled
     }
 
-    // On notched displays, MenuBarAgent always reserves space for Live Activity items to the right of the notch. Wait
-    // for them to stop overlapping, and measure only those on that side to avoid spanning the notch. On other displays,
-    // Live Activity items are dropped along with the blocking status item (see `StatusItemWidthSolver`), so no space is
-    // reserved.
-    let reservedLiveActivityItemsSpan: CGFloat
-
-    if let notchXRange {
-      let rightOfNotchMinX = menuBarWindowFrame.minX + CGFloat(notchXRange.upperBound) - 1
-
-      let rightOfNotchLiveActivityItemFrames = menuBarWindowSnapshot.liveActivityItemFrames.filter {
-        $0.minX >= rightOfNotchMinX
-      }
-
-      if hasOverlappingFrames(rightOfNotchLiveActivityItemFrames) {
-        throw Error.layoutNotSettled
-      }
-
-      reservedLiveActivityItemsSpan = liveActivityItemsSpan(from: rightOfNotchLiveActivityItemFrames)
-    } else {
-      reservedLiveActivityItemsSpan = 0
-    }
-
     let candidateVisibleStatusItemsMinX =
       (menuBarWindowSnapshot.overflowIndicatorFrames + menuBarWindowSnapshot.ownStatusItemFrames).map(\.maxX).max()
       ?? -CGFloat.infinity
@@ -862,7 +820,6 @@ private enum MenuBarAgentLayoutInspector {
 
     return MenuBarWindowMeasurement(
       visibleStatusItemsMinX: visibleStatusItemsMinX - menuBarWindowFrame.minX,
-      reservedLiveActivityItemsSpan: reservedLiveActivityItemsSpan,
       hasOwnStatusItemsInOverflow:
         nonOverflowingOwnStatusItemFrames.count < menuBarWindowSnapshot.ownStatusItemFrames.count
     )
@@ -894,20 +851,6 @@ private enum MenuBarAgentLayoutInspector {
   private static func isOverflowing(_ frame: CGRect, overflowIndicatorFrames: [CGRect]) -> Bool {
     // Allow 1 pt beyond the right edge to account for rounding differences.
     return overflowIndicatorFrames.contains { frame.maxX > $0.minX && frame.maxX <= $0.maxX + 1 }
-  }
-
-  // Measures the span of Live Activity items, including MenuBarAgent's ~16 pt spacing between them. Excludes the gap
-  // after the rightmost Live Activity item, which MenuBarAgent increases from 8 pt to 40 pt when status items overflow
-  // or are dropped.
-  private static func liveActivityItemsSpan(from liveActivityItemFrames: [CGRect]) -> CGFloat {
-    guard
-      let minX = liveActivityItemFrames.map(\.minX).min(),
-      let maxX = liveActivityItemFrames.map(\.maxX).max()
-    else {
-      return 0
-    }
-
-    return maxX - minX
   }
 }
 
@@ -1000,17 +943,18 @@ private struct StatusItemWidths: Sendable, Equatable {
   var rightToLeft: [Int] { [boundary] + spacers }
 }
 
-// Chooses status item widths that hide menu bar items without showing MenuBarAgent's `«` overflow indicator.
+// Chooses status item widths that hide menu bar items without triggering MenuBarAgent's `«` overflow indicator.
 //
-// MenuBarAgent places status items from right to left, skipping any wider than half the display, and tests whether each
-// one fits:
+// MenuBarAgent places status items from right to left, skipping any wider than half the display width, and tests
+// whether each one fits:
 //
 //   1. Between the app menus and the status items already placed. If it fits, it is shown.
-//   2. Otherwise, in the overflow area, which ignores the app menus and extends left to the app name menu. If it fits,
-//      it overflows; otherwise MenuBarAgent drops it along with every menu bar item to its left.
+//   2. Otherwise, in the overflow area (spanning from the placed status items left to the app name menu, disregarding
+//      app menus). If it fits, it overflows; otherwise MenuBarAgent drops it along with every menu bar item to its left.
 //
-// Hiding menu bar items therefore requires one blocking status item that fails both tests. Any fitting status items to
-// its right are shown as empty space and narrow the overflow area until the blocking status item exceeds it:
+// Hiding menu bar items therefore requires a blocking status item that fails both tests. Because a status item can be
+// at most half the display width, fitting status items to its right are shown as empty space to narrow the overflow
+// area until the blocking status item exceeds it:
 //
 //   overflowAreaMinX              placedStatusItemsMinX    visibleStatusItemsMinX
 //          |                                |                        |
@@ -1018,8 +962,8 @@ private struct StatusItemWidths: Sendable, Equatable {
 //          |<-------- overflow area ------->|
 //      |<------ blocking status item ------>|
 //
-// MenuBarAgent does not always show the `«` overflow indicator when a status item overflows, so its absence does not
-// prove the blocking status item was dropped. On displays without a notch:
+// An absent `«` overflow indicator does not prove the blocking status item was dropped. On displays without a notch,
+// MenuBarAgent suppresses `«` for small overflows:
 //
 //   Blocking status item width             `«` overflow indicator    Live Activity items
 //   ------------------------------------   ----------------------    -------------------
@@ -1027,8 +971,8 @@ private struct StatusItemWidths: Sendable, Equatable {
 //   Narrower by up to ~50 pt               Hidden                    Shown
 //   Narrower by > ~50 pt                   Shown                     Shown
 //
-// The overflow area grows when visible status items shrink, which can happen without a notification. For example, a
-// 76 pt shift lets a previously dropped blocking status item overflow instead:
+// The overflow area widens whenever visible status items shrink, which happens without notification. For example, a
+// 76 pt shift lets a previously dropped blocking status item overflow instead (silently, since 744 - 719 <= 50):
 //
 //   Before   Finder |<-- overflow area: 668 -->|<- fitting: 326 ->| visible status items
 //                   719 > 668: dropped
@@ -1036,18 +980,25 @@ private struct StatusItemWidths: Sendable, Equatable {
 //   After    Finder |<------ overflow area: 744 ------>|<- fitting: 326 ->| visible
 //                   719 < 744: overflows
 //
-// `visibleStatusItemsShiftTolerance` absorbs such shifts. Because the blocking status item cannot exceed half the
-// display width, this margin comes from widening the fitting status items instead. That moves `placedStatusItemsMinX`
-// closer to the app menus: if they reach it, a fitting status item fails test 1, passes test 2, and triggers the `«`
-// overflow indicator. Tolerating larger shifts therefore reduces the maximum supported app-menu width.
+// `visibleStatusItemsShiftTolerance` absorbs these shifts. Because the blocking status item cannot exceed half the
+// display width, the extra margin comes from widening the fitting status items instead. That moves
+// `placedStatusItemsMinX` closer to the app menus: if they reach it, a fitting status item fails test 1, passes test 2,
+// and triggers `«`. Tolerating larger shifts therefore reduces the maximum supported app-menu width.
 //
-// On displays with a notch, the overflow area is split in two, and the blocking status item must exceed both the space
-// to the right of the notch and the space between the app name menu and the notch.
+// On displays with a notch, the overflow area is split in two, and the blocking status item must exceed both parts:
+//
+//   Finder | File  Edit  View | notch | Window  Help            | visible status items
+//          |<-- left part --->|       |<----- right part ------>|
+//
+// Each part is narrower than half the display width, so a single blocking status item is always enough. When solving
+// for a notched display, the solver forbids fitting status items because app menus that wrap past the notch could reach
+// one and trigger the `«` overflow indicator. If forbidding them conflicts with a higher-priority display, the notched
+// display is left unsatisfied (`DisplayGoal.none`), and status items chosen for other displays may still fit beside the
+// notch.
 private enum StatusItemWidthSolver {
   struct DisplayConstraints: Sendable {
     let width: Int
     let visibleStatusItemsMinX: Int
-    let reservedLiveActivityItemsSpan: Int
     let notchXRange: ClosedRange<Int>?
     // Required app-menu clearance (including safety margin), or `nil` if unknown. Ignored on notched displays.
     let requiredAppMenusMaxX: Int?
@@ -1061,34 +1012,17 @@ private enum StatusItemWidthSolver {
     // Rightward shifts past this x-coordinate widen the overflow area enough for the blocking status item to overflow
     // instead of being dropped; leftward shifts narrow it, so the blocking status item remains dropped.
     var maximumVisibleStatusItemsMinX: Int { visibleStatusItemsMinX + visibleStatusItemsShiftTolerance }
-    // Left edge of the overflow area where status items are placed (the right edge of the notch on notched displays).
+    // Left edge of the overflow area next to the visible status items (the right edge of the notch on notched displays).
     var trailingOverflowAreaMinX: Int { notchXRange?.upperBound ?? StatusItemWidthSolver.overflowAreaMinX }
-
-    // Leftmost x-coordinate a fitting status item can reach, ignoring app menus.
-    var minimumFittingStatusItemMinX: Int {
-      var clearance = StatusItemWidthSolver.safetyMargin
-
-      if notchXRange != nil {
-        clearance += StatusItemWidthSolver.rightOfNotchClearance
-
-        if reservedLiveActivityItemsSpan > 0 {
-          clearance += reservedLiveActivityItemsSpan + StatusItemWidthSolver.liveActivityItemsOverflowSlotExtraClearance
-        }
-      }
-
-      return trailingOverflowAreaMinX + clearance
-    }
 
     init(
       width: CGFloat,
       visibleStatusItemsMinX: CGFloat,
-      reservedLiveActivityItemsSpan: CGFloat,
       notchXRange: ClosedRange<Int>?,
       appMenusMaxX: CGFloat?
     ) {
       self.width = Int(width)
       self.visibleStatusItemsMinX = Self.roundedVisibleStatusItemsMinX(visibleStatusItemsMinX)
-      self.reservedLiveActivityItemsSpan = Int(reservedLiveActivityItemsSpan.rounded(.up))
       self.notchXRange = notchXRange
       self.requiredAppMenusMaxX = appMenusMaxX.map { Int($0.rounded(.up)) + StatusItemWidthSolver.safetyMargin }
     }
@@ -1106,7 +1040,7 @@ private enum StatusItemWidthSolver {
 
       let statusItemMinX = placedStatusItemsMinX - width
 
-      return statusItemMinX >= minimumFittingStatusItemMinX ? statusItemMinX : nil
+      return statusItemMinX >= trailingOverflowAreaMinX + StatusItemWidthSolver.safetyMargin ? statusItemMinX : nil
     }
 
     private static func roundedVisibleStatusItemsMinX(_ visibleStatusItemsMinX: CGFloat) -> Int {
@@ -1179,7 +1113,7 @@ private enum StatusItemWidthSolver {
       }
 
       private let minimumIgnoredWidth: Int
-      // Total width available for fitting status items while staying clear of app menus (or the notch).
+      // Total width available for fitting status items while staying clear of app menus.
       private let availableFittingWidth: Int
       private let minimumDroppedWidth: Int
       private let hasRoomForAppMenus: Bool
@@ -1192,9 +1126,8 @@ private enum StatusItemWidthSolver {
         let placedStatusItemsMinX = displayState.placedStatusItemsMinX
         let appMenusMaxXTarget = displayState.appMenusMaxXTarget
         let visibleStatusItemsShiftTolerance = displayConstraints.visibleStatusItemsShiftTolerance
-        // On displays with a notch, assume the full width to its right is available by excluding
-        // `rightOfNotchClearance` and `reservedLiveActivityItemsSpan`. This conservatively forces the status item to be
-        // dropped and keeps the width valid if Live Activity items disappear.
+        // On displays with a notch, assume the full width to its right is available, even though app menus and Live
+        // Activity items can take up some of it. This keeps the width valid if they disappear.
         let minimumTrailingDroppedWidth =
           placedStatusItemsMinX
           + visibleStatusItemsShiftTolerance
@@ -1205,8 +1138,7 @@ private enum StatusItemWidthSolver {
         self.minimumIgnoredWidth = displayConstraints.minimumIgnoredWidth
 
         if let notchXRange = displayConstraints.notchXRange {
-          self.availableFittingWidth =
-            placedStatusItemsMinX - visibleStatusItemsShiftTolerance - displayConstraints.minimumFittingStatusItemMinX
+          self.availableFittingWidth = 0
           self.minimumDroppedWidth = max(
             minimumTrailingDroppedWidth,
             notchXRange.lowerBound - overflowAreaMinX + safetyMargin + 1
@@ -1399,15 +1331,6 @@ private enum StatusItemWidthSolver {
   // AppKit adds ~16 pt of button padding to each status item window; staying above that prevents padding compensation
   // from pushing `NSStatusItem.length` to 0 or negative sentinel values (`variableLength` / `squareLength`).
   private static let minimumStatusItemWidth = 20
-  // Clearance required between `notchXRange.upperBound` and visible status items beyond a fitting status item's width:
-  // ~44.5 pt beside third-party status items (~20.5 pt notch margin + ~24 pt reserved for the `«` overflow indicator),
-  // plus ~14.5 pt of extra padding MenuBarAgent adds next to Control Center modules (Battery, Control Center, Clock),
-  // totaling 59 pt.
-  private static let rightOfNotchClearance = 59
-  // When Live Activity items are present on a notched display, MenuBarAgent reserves a 40 pt overflow-indicator slot
-  // (15 pt + 18 pt indicator + 7 pt) between them and the next status item even when the `«` overflow indicator is
-  // hidden—16 pt wider than the ~24 pt overflow-indicator clearance accounted for in `rightOfNotchClearance`.
-  private static let liveActivityItemsOverflowSlotExtraClearance = 16
 
   // Expects displays in order of priority, starting with the one that has focus.
   @concurrent
@@ -1652,10 +1575,6 @@ private final class MenuBarItemHidingSession {
         case .unsatisfied: outcomeDescription = "unsatisfied"
         }
 
-        let liveActivityItemsDescription =
-          constraints.reservedLiveActivityItemsSpan > 0
-          ? " (reserving \(constraints.reservedLiveActivityItemsSpan)pt for Live Activity items)"
-          : ""
         let appMenusDescription =
           constraints.notchXRange == nil
           ? constraints.requiredAppMenusMaxX.map { ", app menus need up to x=\($0)" } ?? ", app menus unknown"
@@ -1666,7 +1585,7 @@ private final class MenuBarItemHidingSession {
           : ""
 
         return
-          "\(display.name): visible status items start at x=\(constraints.visibleStatusItemsMinX)\(liveActivityItemsDescription)\(appMenusDescription)\(validityDescription), \(outcomeDescription)"
+          "\(display.name): visible status items start at x=\(constraints.visibleStatusItemsMinX)\(appMenusDescription)\(validityDescription), \(outcomeDescription)"
       }
     }
 
@@ -1811,9 +1730,6 @@ private final class MenuBarItemHidingSession {
       startLiveActivityItemSuppression(using: menuBarClientCoreFramework)
     }
 
-    // Measure immediately to avoid waiting ~0.5–0.8 s for suppressed Live Activity items to animate out. A temporarily
-    // overestimated reservation on a notched display can reduce app-menu clearance on other displays; if a boundary or
-    // spacer status item overflows, the overflow monitor triggers a fresh measurement.
     scheduleLayoutUpdate()
   }
 
@@ -1976,7 +1892,6 @@ private final class MenuBarItemHidingSession {
       StatusItemWidthSolver.DisplayConstraints(
         width: menuBarLayout.screen.frame.width,
         visibleStatusItemsMinX: menuBarLayout.visibleStatusItemsMinX,
-        reservedLiveActivityItemsSpan: menuBarLayout.reservedLiveActivityItemsSpan,
         notchXRange: menuBarLayout.notchXRange,
         appMenusMaxX: appMenusMaxXByDisplay[menuBarLayout.displayIdentifier]
       )
@@ -2164,8 +2079,7 @@ private final class MenuBarItemHidingSession {
   private func startLiveActivityItemSuppression(using menuBarClientCoreFramework: MenuBarClientCoreFramework) {
     // Holding an unrestricted `MBAssessmentModeAssertion` suppresses Live Activity items such as "System & App
     // Protection Override" on every display, including notched displays where spacers cannot hide them. The AV Controls
-    // Live Activity (camera/mic/screen recording) item stays visible during an assertion, so right-of-notch Live
-    // Activity item reservation is still needed.
+    // Live Activity (camera/mic/screen recording) item stays visible during an assertion.
     self.liveActivityItemSuppression = .activating(
       Task { [weak self] in
         do {
