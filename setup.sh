@@ -542,7 +542,6 @@ readonly -A settings_paths=(
   ["fd"]="${HOME}/.config/fd"
   ["ghostty"]="${HOME}/.config/ghostty"
   ["hammerspoon"]="${HOME}/.hammerspoon"
-  ["http-prompt"]="${HOME}/.config/http-prompt"
   ["ripgrep"]="${HOME}/.config/ripgrep"
   ["zsh"]="${HOME}/.zsh"
   [".zprofile"]="${HOME}/.zprofile"
