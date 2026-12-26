@@ -1,5 +1,5 @@
 // Shared: Accessibility Agent CGError CGPoint EventTap Log NotificationCenter NSRunningApplication Permission
-// Shared: QueueTimer SkyLightFramework WindowInfo WindowManagerOverlay
+// Shared: ProcessSerialNumber QueueTimer SkyLightFramework WindowInfo WindowManagerOverlay
 
 import AppKit
 
@@ -20,21 +20,6 @@ private struct WindowIdentity: Hashable {
   let bundleIdentifier: String
   let title: String
 }
-
-// swift-format-ignore: AlwaysUseLowerCamelCase
-@_silgen_name("GetProcessForPID")
-func GetProcessForPID(
-  _ processIdentifier: pid_t,
-  _ processSerialNumber: UnsafeMutablePointer<ProcessSerialNumber>
-) -> OSStatus
-
-// swift-format-ignore: AlwaysUseLowerCamelCase
-@_silgen_name("SameProcess")
-func SameProcess(
-  _ firstProcessSerialNumber: UnsafePointer<ProcessSerialNumber>,
-  _ secondProcessSerialNumber: UnsafePointer<ProcessSerialNumber>,
-  _ isSameProcess: UnsafeMutablePointer<DarwinBoolean>
-) -> OSStatus
 
 @MainActor
 private final class FocusChangeMonitor {
@@ -162,7 +147,7 @@ private final class FocusChangeMonitor {
   private func addAXObserver(for processIdentifier: pid_t) {
     stopObserving()
 
-    let applicationElement = AXUIElementCreateApplication(processIdentifier)
+    let applicationElement = AXUIElement.element(for: processIdentifier)
 
     var axObserver: AXObserver?
 
@@ -284,27 +269,23 @@ private struct WindowFocusPerformer: Sendable {
 
   @concurrent
   func focusWindow(at location: CGPoint, shouldFocus: @MainActor @Sendable (pid_t, CGWindowID) -> Bool) async {
-    var targetProcessSerialNumber = ProcessSerialNumber()
-
     guard
       let (targetWindowID, targetProcessIdentifier) = skyLightFramework.findWindow(at: location),
       isFocusableWindow(targetWindowID),
-      GetProcessForPID(targetProcessIdentifier, &targetProcessSerialNumber) == noErr
+      let targetProcessSerialNumber = ProcessSerialNumber(processIdentifier: targetProcessIdentifier)
     else {
       return
     }
 
     var focusedWindow: (windowID: CGWindowID, processSerialNumber: ProcessSerialNumber)?
-    var isSameProcess: DarwinBoolean = false
 
-    if var focusedProcessSerialNumber = skyLightFramework.frontProcess,
-      SameProcess(&targetProcessSerialNumber, &focusedProcessSerialNumber, &isSameProcess) == noErr,
-      isSameProcess.boolValue
+    if let focusedProcessSerialNumber = skyLightFramework.frontProcess,
+      targetProcessSerialNumber.isSameProcess(as: focusedProcessSerialNumber)
     {
       let focusedWindowID: CGWindowID?
 
       do {
-        focusedWindowID = try AXUIElementCreateApplication(targetProcessIdentifier)
+        focusedWindowID = try AXUIElement.element(for: targetProcessIdentifier)
           .value(for: .focusedWindow, as: AXUIElement.self)
           .windowID()
 
@@ -348,39 +329,22 @@ private struct WindowFocusPerformer: Sendable {
     }
 
     if let focusedWindow,
-      skyLightFramework.postEvent(
+      (try? skyLightFramework.postEvent(
         .focusTransition(windowID: focusedWindow.windowID, type: .resignKey),
         to: focusedWindow.processSerialNumber
-      ) == .success
+      )) != nil
     {
       await withTaskCancellationShield {
         try? await Task.sleep(for: .milliseconds(10))
       }
 
-      skyLightFramework.postEvent(
+      try? skyLightFramework.postEvent(
         .focusTransition(windowID: targetWindowID, type: .becomeKey),
         to: targetProcessSerialNumber
       )
     }
 
-    guard
-      skyLightFramework.setFrontProcess(
-        targetProcessSerialNumber,
-        windowID: targetWindowID,
-        options: .userGenerated
-      ) == .success,
-      skyLightFramework.postEvent(
-        .simulatedClick(windowID: targetWindowID, type: .leftMouseDown),
-        to: targetProcessSerialNumber
-      ) == .success
-    else {
-      return
-    }
-
-    skyLightFramework.postEvent(
-      .simulatedClick(windowID: targetWindowID, type: .leftMouseUp),
-      to: targetProcessSerialNumber
-    )
+    try? skyLightFramework.focusWindow(targetWindowID, ownedBy: targetProcessSerialNumber)
   }
 
   private func isSuspendingWindow(_ windowInfo: WindowInfo) -> Bool {

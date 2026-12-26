@@ -22,4 +22,10 @@ extension CGError: @retroactive _BridgedNSError, @retroactive LocalizedError {
 
     return "CGError: \(message) (\(self.rawValue))"
   }
+
+  func throwIfFailed() throws(CGError) {
+    if self != .success {
+      throw self
+    }
+  }
 }

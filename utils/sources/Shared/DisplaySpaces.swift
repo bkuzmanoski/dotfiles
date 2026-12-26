@@ -2,10 +2,16 @@
 
 typealias SpaceID = UInt64
 
+struct ManagedSpace {
+  let id: SpaceID
+  let isUserSpace: Bool // False for full-screen spaces and any type that macOS may introduce.
+}
+
 struct DisplaySpaces {
   let displayIdentifier: DisplayIdentifier
-  let spaceIDs: [SpaceID]
+  let spaces: [ManagedSpace]
   var currentSpaceID: SpaceID?
 
-  var currentSpaceIndex: Int? { currentSpaceID.flatMap { spaceIDs.firstIndex(of: $0) } }
+  var spaceIDs: [SpaceID] { spaces.map(\.id) }
+  var userSpaceIDs: [SpaceID] { spaces.filter(\.isUserSpace).map(\.id) }
 }

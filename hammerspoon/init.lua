@@ -51,14 +51,6 @@ modules.systemHotkeys = require("modules/system_hotkeys").init({
   toggleNotificationCenter = { modifiers = settings.hyperKey, key = "n" },
   toggleControlCenter = { modifiers = settings.hyperKey, key = "i" }
 })
-modules.switchToSpace = require("modules/switch_to_space").init({
-  left = { modifiers = settings.hyperKey, key = "o" },
-  right = { modifiers = settings.hyperKey, key = "p" },
-  index = {
-    modifiers = settings.hyperKey,
-    maximumSpaces = 9 -- Handle full screen spaces in addition to `settings.numberOfSpaces`.
-  }
-})
 -- modules.adjustNewWindowPosition = require("modules/adjust_new_window_position").init({
 --   topOffset = settings.screenTopOffset,
 --   padding = settings.windowPadding
@@ -100,11 +92,6 @@ modules.moveAndResizeWindow = require("modules/move_and_resize_window").init({
   moveModifiers = { "alt", "cmd" },
   resizeModifiers = { "alt", "shift", "cmd" },
   excludeApps = { "Figma" }
-})
-modules.moveWindowToSpace = require("modules/move_window_to_space").init({
-  left = { modifiers = { "option", "command" }, key = "left" },
-  right = { modifiers = { "option", "command" }, key = "right" },
-  index = { modifiers = { "option", "command" }, maximumSpaces = settings.numberOfSpaces }
 })
 modules.moveWindowToScreen = require("modules/move_window_to_screen").init({
   topOffset = settings.screenTopOffset,

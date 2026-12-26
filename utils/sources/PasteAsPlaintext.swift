@@ -1,4 +1,4 @@
-// Shared: Log Permission
+// Shared: CGEvent Log Permission
 
 import AppKit
 import Carbon.HIToolbox
@@ -15,16 +15,10 @@ enum PasteAsPlaintext {
       exit(EXIT_SUCCESS)
     }
 
-    guard
-      let pasteKeyDownEvent = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
-      let pasteKeyUpEvent = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false)
-    else {
+    guard let pasteKeyStroke = KeyStroke(keyCode: CGKeyCode(kVK_ANSI_V), modifierFlags: .maskCommand) else {
       Log.error("Failed to create CGEvent for paste action.")
       exit(EXIT_FAILURE)
     }
-
-    pasteKeyDownEvent.flags = .maskCommand
-    pasteKeyUpEvent.flags = .maskCommand
 
     let preservedPasteboardItems = pasteboardItems.map { pasteboardItem -> NSPasteboardItem in
       let preservedPasteboardItem = NSPasteboardItem()
@@ -41,8 +35,7 @@ enum PasteAsPlaintext {
     pasteboard.clearContents()
     pasteboard.setString(plaintext, forType: .string)
 
-    pasteKeyDownEvent.post(tap: .cghidEventTap)
-    pasteKeyUpEvent.post(tap: .cghidEventTap)
+    pasteKeyStroke.post(tap: .cghidEventTap)
 
     let isPermissionGranted = Permission.systemAndAppProtectionOverride.isGranted
 

@@ -154,7 +154,6 @@ private struct RGBFormatStyle: FormatStyle {
 
 private enum PixelCapture {
   enum Error: Swift.Error, LocalizedError {
-    case captureFailed
     case unsupportedColorSpace
     case pixelOutOfBounds
     case failedToCreateBitmapContext
@@ -163,7 +162,6 @@ private enum PixelCapture {
 
     var errorDescription: String? {
       switch self {
-      case .captureFailed: "Screen capture failed."
       case .unsupportedColorSpace: "Captured pixels have an unsupported color space."
       case .pixelOutOfBounds: "Pixel is outside the captured area."
       case .failedToCreateBitmapContext: "Failed to create bitmap context to read the captured pixel."
@@ -215,11 +213,7 @@ private enum PixelCapture {
       height: 1
     )
 
-    guard
-      let image = skyLightFramework.captureScreen(in: rect, excludingWindows: excludedWindowIDs, using: connection)
-    else {
-      throw Error.captureFailed
-    }
+    let image = try skyLightFramework.captureScreen(in: rect, excludingWindows: excludedWindowIDs, using: connection)
 
     // The capture can be at a higher scale than the display (e.g. 2x for a 1x display when another display is 2x), so
     // locate the pixel relative to the captured image's size.
@@ -710,7 +704,8 @@ private final class LiveColorPreview {
     if !shouldSyncAppKitFrame,
       !hasDisplayChanged,
       !shouldResizePreviewWindow,
-      skyLightFramework?.moveWindow(CGWindowID(previewWindow.windowNumber), to: quartzOrigin) == .success
+      let skyLightFramework,
+      (try? skyLightFramework.moveWindow(CGWindowID(previewWindow.windowNumber), to: quartzOrigin)) != nil
     {
       self.hasUnsyncedAppKitFrame = true
       return
@@ -723,7 +718,7 @@ private final class LiveColorPreview {
     // If AppKit's cached origin already matched `targetOrigin`, AppKit may have skipped updating the server-side
     // position after prior `SLSMoveWindow` calls.
     if hasUnsyncedAppKitFrame, hasMatchingCachedOrigin {
-      skyLightFramework?.moveWindow(CGWindowID(previewWindow.windowNumber), to: quartzOrigin)
+      try? skyLightFramework?.moveWindow(CGWindowID(previewWindow.windowNumber), to: quartzOrigin)
     }
 
     self.hasUnsyncedAppKitFrame = false

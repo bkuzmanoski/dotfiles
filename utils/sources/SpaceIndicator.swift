@@ -141,12 +141,12 @@ private enum SpaceMonitor {
     var registeredEventTypes: [SLSEventType] = []
 
     for eventType in eventTypes {
-      let registrationError = skyLightFramework.registerNotifyProc(notifyProc, for: eventType, context: context)
-
-      guard registrationError == .success else {
+      do {
+        try skyLightFramework.registerNotifyProc(notifyProc, for: eventType, context: context)
+      } catch {
         continuationRegistry.withLock { $0.continuations[token] = nil }
         unregisterNotifyProc(for: registeredEventTypes, context: context, using: skyLightFramework)
-        throw .failedToRegisterForNotifications(eventType: eventType, underlyingError: registrationError)
+        throw .failedToRegisterForNotifications(eventType: eventType, underlyingError: error)
       }
 
       registeredEventTypes.append(eventType)
@@ -161,7 +161,7 @@ private enum SpaceMonitor {
     using skyLightFramework: SkyLightFramework
   ) {
     for eventType in eventTypes {
-      skyLightFramework.removeNotifyProc(notifyProc, for: eventType, context: context)
+      try? skyLightFramework.removeNotifyProc(notifyProc, for: eventType, context: context)
     }
   }
 

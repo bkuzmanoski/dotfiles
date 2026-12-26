@@ -767,11 +767,6 @@ defaults_write NSGlobalDomain NavPanelFileListModeForSaveMode -int 2 # Set save 
 defaults_write NSGlobalDomain NSNavPanelFileListModeForSaveMode2 -int 2
 defaults_write NSGlobalDomain NSNavPanelFileLastListModeForSaveModeKey -int 2
 defaults_write NSGlobalDomain NSInitialToolTipDelay -int 300
-set_system_hotkey 79 "true" 65535 123 8650752   # Enable Move left a space (⌃←)
-set_system_hotkey 81 "true" 65535 124 8650752   # Enable Move right a space (⌃→)
-set_system_hotkey 118 "true" 65535 18 262144    # Enable Switch to Desktop 1 (⌃1)
-set_system_hotkey 119 "true" 65535 19 262144    # Enable Switch to Desktop 2 (⌃2)
-set_system_hotkey 120 "true" 65535 20 262144    # Enable Switch to Desktop 3 (⌃3)
 set_system_hotkey 28 "false" 51 20 1179648      # Disable Save picture of screen as a file
 set_system_hotkey 29 "false" 51 20 1441792      # Disable Copy picture of screen to the clipboard
 set_system_hotkey 30 "false" 52 21 1179648      # Disable Save picture of selected area as a file

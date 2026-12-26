@@ -24,13 +24,8 @@ struct SLSSpaceMask: OptionSet {
   static let allVisibleSpaces: SLSSpaceMask = [.visible, .allSpaces]
 }
 
-enum SLSEventType: UInt32 {
-  case packagesStatusBarSpaceChanged = 1308
-  case spaceWindowCreated = 1325
-  case spaceWindowDestroyed = 1326
-  case spaceCreated = 1327
-  case spaceDestroyed = 1328
-  case spaceCurrentChanged = 1329
+private enum SLSSpaceType: Int {
+  case user = 0
 }
 
 struct CPSSetFrontProcessOptions: OptionSet {
@@ -42,8 +37,6 @@ struct CPSSetFrontProcessOptions: OptionSet {
 }
 
 struct SLPSEventRecord {
-  private static let size = 0xf8
-
   private enum Offset {
     static let recordLength = 0x04
     static let eventType = 0x08
@@ -80,6 +73,8 @@ struct SLPSEventRecord {
 
   var bytes: [UInt8]
 
+  private static let size = 0xf8
+
   private init() {
     self.bytes = [UInt8](repeating: 0, count: Self.size)
     self.bytes[Offset.recordLength] = UInt8(Self.size)
@@ -115,6 +110,15 @@ struct SLPSEventRecord {
   }
 }
 
+enum SLSEventType: UInt32 {
+  case packagesStatusBarSpaceChanged = 1308
+  case spaceWindowCreated = 1325
+  case spaceWindowDestroyed = 1326
+  case spaceCreated = 1327
+  case spaceDestroyed = 1328
+  case spaceCurrentChanged = 1329
+}
+
 struct SkyLightFramework: Sendable {
   enum Error: Swift.Error, LocalizedError {
     case failedToCreateConnection(CGError)
@@ -123,6 +127,29 @@ struct SkyLightFramework: Sendable {
       switch self {
       case .failedToCreateConnection(let error):
         "Failed to create window server connection: \(error.localizedDescription)"
+      }
+    }
+  }
+
+  enum ScreenCaptureError: Swift.Error, LocalizedError {
+    case failedToCountWindows(CGError)
+    case failedToListWindows(CGError)
+    case noWindowsToCapture
+    case failedToCaptureScreen
+
+    var errorDescription: String? {
+      switch self {
+      case .failedToCountWindows(let error):
+        "Failed to count windows: \(error.localizedDescription)"
+
+      case .failedToListWindows(let error):
+        "Failed to list on-screen windows: \(error.localizedDescription)"
+
+      case .noWindowsToCapture:
+        "No on-screen windows available to capture."
+
+      case .failedToCaptureScreen:
+        "Screen capture failed."
       }
     }
   }
@@ -140,7 +167,7 @@ struct SkyLightFramework: Sendable {
   //   `SLSConnectionGetPID`, `SLSGetWindowLevel`, `SLSCopyAssociatedWindows`, `SLSCopyManagedDisplaySpaces`,
   //   `SLSCopyManagedDisplayForWindow`, `SLSCopySpacesForWindows`, `SLSGetWindowCount`, `SLSGetWindowListWithTags`,
   //   `_SLPSGetFrontProcess`, `_SLPSSetFrontProcessWithOptions`, `SLPSPostEventRecordTo`, `SLSRegisterNotifyProc`,
-  //   `SLSRemoveNotifyProc`.
+  //   `SLSRemoveNotifyProc`, `SLSSpaceSetFrontPSN`.
   // - Synchronizes the given connection: `SLSWindowQueryWindows` (`windowTags(for:using:)`,
   //   `parentWindowIDs(for:using:)`) and
   //   `SLSHWCaptureWindowListInRect` (`captureScreen(in:excludingWindows:using:)`), which also synchronizes the main
@@ -247,6 +274,38 @@ struct SkyLightFramework: Sendable {
       _ spaceMask: CInt,
       _ windowIDs: CFArray
     ) -> Unmanaged<CFArray>?
+  private typealias SLSSpaceSetFrontPSN =
+    @Sendable @convention(c) (
+      _ connectionID: ConnectionID,
+      _ spaceID: SpaceID,
+      _ psn: ProcessSerialNumber
+    ) -> CGError
+  // swift-format-ignore: NoLeadingUnderscores
+  private typealias _SLPSGetFrontProcess = @Sendable @convention(c) (_ psn: UnsafeMutableRawPointer) -> CGError
+  // swift-format-ignore: NoLeadingUnderscores
+  private typealias _SLPSSetFrontProcessWithOptions =
+    @Sendable @convention(c) (
+      _ psn: UnsafeMutableRawPointer,
+      _ windowID: CGWindowID,
+      _ options: CPSSetFrontProcessOptions.RawValue
+    ) -> CGError
+  private typealias SLPSPostEventRecordTo =
+    @Sendable @convention(c) (
+      _ psn: UnsafeMutableRawPointer,
+      _ bytes: UnsafeMutablePointer<UInt8>
+    ) -> CGError
+  private typealias SLSRegisterNotifyProc =
+    @Sendable @convention(c) (
+      _ proc: NotifyProc,
+      _ eventType: UInt32,
+      _ context: UnsafeMutableRawPointer?
+    ) -> CGError
+  private typealias SLSRemoveNotifyProc =
+    @Sendable @convention(c) (
+      _ proc: NotifyProc,
+      _ eventType: UInt32,
+      _ context: UnsafeMutableRawPointer?
+    ) -> CGError
   private typealias SLSGetWindowCount =
     @Sendable @convention(c) (
       _ connectionID: ConnectionID,
@@ -273,32 +332,6 @@ struct SkyLightFramework: Sendable {
       _ options: UInt32,
       _ rect: CGRect
     ) -> Unmanaged<CFArray>?
-  private typealias SLSRegisterNotifyProc =
-    @Sendable @convention(c) (
-      _ proc: NotifyProc,
-      _ eventType: UInt32,
-      _ context: UnsafeMutableRawPointer?
-    ) -> CGError
-  private typealias SLSRemoveNotifyProc =
-    @Sendable @convention(c) (
-      _ proc: NotifyProc,
-      _ eventType: UInt32,
-      _ context: UnsafeMutableRawPointer?
-    ) -> CGError
-  // swift-format-ignore: NoLeadingUnderscores
-  private typealias _SLPSGetFrontProcess = @Sendable @convention(c) (_ psn: UnsafeMutableRawPointer) -> CGError
-  // swift-format-ignore: NoLeadingUnderscores
-  private typealias _SLPSSetFrontProcessWithOptions =
-    @Sendable @convention(c) (
-      _ psn: UnsafeMutableRawPointer,
-      _ windowID: CGWindowID,
-      _ options: CPSSetFrontProcessOptions.RawValue
-    ) -> CGError
-  private typealias SLPSPostEventRecordTo =
-    @Sendable @convention(c) (
-      _ psn: UnsafeMutableRawPointer,
-      _ bytes: UnsafeMutablePointer<UInt8>
-    ) -> CGError
 
   var frontProcess: ProcessSerialNumber? {
     var processSerialNumber = ProcessSerialNumber()
@@ -324,16 +357,17 @@ struct SkyLightFramework: Sendable {
   private let slsCopyManagedDisplaySpaces: SLSCopyManagedDisplaySpaces
   private let slsCopyManagedDisplayForWindow: SLSCopyManagedDisplayForWindow
   private let slsCopySpacesForWindows: SLSCopySpacesForWindows
-  private let slsGetWindowCount: SLSGetWindowCount
-  private let slsGetWindowListWithTags: SLSGetWindowListWithTags
-  private let slsHWCaptureWindowListInRect: SLSHWCaptureWindowListInRect
-  private let slsRegisterNotifyProc: SLSRegisterNotifyProc
-  private let slsRemoveNotifyProc: SLSRemoveNotifyProc
+  private let slsSpaceSetFrontPSN: SLSSpaceSetFrontPSN
   // swift-format-ignore: NoLeadingUnderscores
   private let _slpsGetFrontProcess: _SLPSGetFrontProcess
   // swift-format-ignore: NoLeadingUnderscores
   private let _slpsSetFrontProcessWithOptions: _SLPSSetFrontProcessWithOptions
   private let slpsPostEventRecordTo: SLPSPostEventRecordTo
+  private let slsRegisterNotifyProc: SLSRegisterNotifyProc
+  private let slsRemoveNotifyProc: SLSRemoveNotifyProc
+  private let slsGetWindowCount: SLSGetWindowCount
+  private let slsGetWindowListWithTags: SLSGetWindowListWithTags
+  private let slsHWCaptureWindowListInRect: SLSHWCaptureWindowListInRect
 
   init() throws {
     let framework = try PrivateFramework(named: "SkyLight")
@@ -360,14 +394,15 @@ struct SkyLightFramework: Sendable {
     self.slsCopyManagedDisplaySpaces = try framework.symbol(named: "SLSCopyManagedDisplaySpaces")
     self.slsCopyManagedDisplayForWindow = try framework.symbol(named: "SLSCopyManagedDisplayForWindow")
     self.slsCopySpacesForWindows = try framework.symbol(named: "SLSCopySpacesForWindows")
-    self.slsGetWindowCount = try framework.symbol(named: "SLSGetWindowCount")
-    self.slsGetWindowListWithTags = try framework.symbol(named: "SLSGetWindowListWithTags")
-    self.slsHWCaptureWindowListInRect = try framework.symbol(named: "SLSHWCaptureWindowListInRect")
-    self.slsRegisterNotifyProc = try framework.symbol(named: "SLSRegisterNotifyProc")
-    self.slsRemoveNotifyProc = try framework.symbol(named: "SLSRemoveNotifyProc")
+    self.slsSpaceSetFrontPSN = try framework.symbol(named: "SLSSpaceSetFrontPSN")
     self._slpsGetFrontProcess = try framework.symbol(named: "_SLPSGetFrontProcess")
     self._slpsSetFrontProcessWithOptions = try framework.symbol(named: "_SLPSSetFrontProcessWithOptions")
     self.slpsPostEventRecordTo = try framework.symbol(named: "SLPSPostEventRecordTo")
+    self.slsRegisterNotifyProc = try framework.symbol(named: "SLSRegisterNotifyProc")
+    self.slsRemoveNotifyProc = try framework.symbol(named: "SLSRemoveNotifyProc")
+    self.slsGetWindowCount = try framework.symbol(named: "SLSGetWindowCount")
+    self.slsGetWindowListWithTags = try framework.symbol(named: "SLSGetWindowListWithTags")
+    self.slsHWCaptureWindowListInRect = try framework.symbol(named: "SLSHWCaptureWindowListInRect")
   }
 
   func makeConnection() throws(Error) -> Connection {
@@ -419,10 +454,16 @@ struct SkyLightFramework: Sendable {
   // Moves a window owned by the main connection to `point` (global Quartz coordinates, top-left origin) directly in the
   // window server, bypassing AppKit frame/transaction overhead.
   @MainActor
-  @discardableResult
-  func moveWindow(_ windowID: CGWindowID, to point: CGPoint) -> CGError {
+  func moveWindow(_ windowID: CGWindowID, to point: CGPoint) throws(CGError) {
     var point = point
-    return slsMoveWindow(mainConnectionID, windowID, &point)
+    try slsMoveWindow(mainConnectionID, windowID, &point).throwIfFailed()
+  }
+
+  // Makes a window key and its app frontmost without raising the window.
+  func focusWindow(_ windowID: CGWindowID, ownedBy processSerialNumber: ProcessSerialNumber) throws(CGError) {
+    try setFrontProcess(processSerialNumber, windowID: windowID, options: .userGenerated)
+    try postEvent(.simulatedClick(windowID: windowID, type: .leftMouseDown), to: processSerialNumber)
+    try postEvent(.simulatedClick(windowID: windowID, type: .leftMouseUp), to: processSerialNumber)
   }
 
   func associatedWindows(for windowID: CGWindowID) -> [CGWindowID] {
@@ -492,7 +533,11 @@ struct SkyLightFramework: Sendable {
 
       return DisplaySpaces(
         displayIdentifier: displayIdentifier,
-        spaceIDs: spacesInfo.compactMap { $0["id64"] as? SpaceID },
+        spaces: spacesInfo.compactMap { spaceInfo in
+          (spaceInfo["id64"] as? SpaceID).map {
+            ManagedSpace(id: $0, isUserSpace: spaceInfo["type"] as? Int == SLSSpaceType.user.rawValue)
+          }
+        },
         currentSpaceID: currentSpaceInfo?["id64"] as? SpaceID
       )
     }
@@ -518,6 +563,45 @@ struct SkyLightFramework: Sendable {
     )?.takeRetainedValue() as? [SpaceID]
   }
 
+  // Sets the process that macOS activates when switching to a space.
+  func setFrontProcess(_ processSerialNumber: ProcessSerialNumber, forSpace spaceID: SpaceID) throws(CGError) {
+    try slsSpaceSetFrontPSN(mainConnectionID, spaceID, processSerialNumber).throwIfFailed()
+  }
+
+  func setFrontProcess(
+    _ processSerialNumber: ProcessSerialNumber,
+    windowID: CGWindowID,
+    options: CPSSetFrontProcessOptions
+  ) throws(CGError) {
+    var processSerialNumber = processSerialNumber
+    try _slpsSetFrontProcessWithOptions(&processSerialNumber, windowID, options.rawValue).throwIfFailed()
+  }
+
+  func postEvent(_ eventRecord: SLPSEventRecord, to processSerialNumber: ProcessSerialNumber) throws(CGError) {
+    var eventRecord = eventRecord
+    var processSerialNumber = processSerialNumber
+
+    try eventRecord.bytes.withUnsafeMutableBufferPointer { buffer in
+      slpsPostEventRecordTo(&processSerialNumber, buffer.baseAddress!)
+    }.throwIfFailed()
+  }
+
+  func registerNotifyProc(
+    _ notifyProc: NotifyProc,
+    for eventType: SLSEventType,
+    context: UnsafeMutableRawPointer?
+  ) throws(CGError) {
+    try slsRegisterNotifyProc(notifyProc, eventType.rawValue, context).throwIfFailed()
+  }
+
+  func removeNotifyProc(
+    _ notifyProc: NotifyProc,
+    for eventType: SLSEventType,
+    context: UnsafeMutableRawPointer?
+  ) throws(CGError) {
+    try slsRemoveNotifyProc(notifyProc, eventType.rawValue, context).throwIfFailed()
+  }
+
   // Captures the on-screen windows in `rect` (global Quartz coordinates, top-left origin) except `excludedWindowIDs`,
   // the way NSColorSampler does, preserving extended-range (HDR) values. ColorSampler also passes
   // `kSLSCaptureDisablePrompting`, which only works with its private TCC entitlement; without it the regular Screen &
@@ -526,11 +610,17 @@ struct SkyLightFramework: Sendable {
     in rect: CGRect,
     excludingWindows excludedWindowIDs: Set<CGWindowID> = [],
     using connection: Connection
-  ) -> CGImage? {
+  ) throws(ScreenCaptureError) -> CGImage {
     var windowCount: CInt = 0 // The count of all windows (on screen or not) bounds the on-screen list.
 
-    guard slsGetWindowCount(connection.id, 0, &windowCount) == .success, windowCount > 0 else {
-      return nil
+    do {
+      try slsGetWindowCount(connection.id, 0, &windowCount).throwIfFailed()
+    } catch {
+      throw .failedToCountWindows(error)
+    }
+
+    guard windowCount > 0 else {
+      throw .noWindowsToCapture
     }
 
     var windowIDs = [CGWindowID](repeating: 0, count: Int(windowCount))
@@ -540,8 +630,8 @@ struct SkyLightFramework: Sendable {
 
     // Matches `SLSGetOnScreenWindowList` (on-screen only, no tag filter) without synchronizing the main connection
     // (unlike `SLSGetOnScreenWindowList` and `CGWindowListCopyWindowInfo`; see `Connection`).
-    guard
-      slsGetWindowListWithTags(
+    do {
+      try slsGetWindowListWithTags(
         connection.id,
         0,
         windowCount,
@@ -551,10 +641,13 @@ struct SkyLightFramework: Sendable {
         &setTags,
         &clearTags,
         CInt(UInt64.bitWidth)
-      ) == .success,
-      listedWindowCount > 0
-    else {
-      return nil
+      ).throwIfFailed()
+    } catch {
+      throw .failedToListWindows(error)
+    }
+
+    guard listedWindowCount > 0 else {
+      throw .noWindowsToCapture
     }
 
     windowIDs.removeSubrange(Int(min(listedWindowCount, windowCount))...)
@@ -566,57 +659,23 @@ struct SkyLightFramework: Sendable {
     // Avoid passing an empty list: `SLSHWCaptureWindowListInRect` falls back to listing the space's windows, which
     // synchronizes the main connection.
     guard !windowIDs.isEmpty else {
-      return nil
+      throw .noWindowsToCapture
     }
 
-    let images =
-      slsHWCaptureWindowListInRect(
+    guard
+      let images = slsHWCaptureWindowListInRect(
         connection.id,
         windowIDs,
         CInt(windowIDs.count),
         windowCaptureOptions,
         rect
-      )?.takeRetainedValue() as? [CGImage]
-
-    return images?.first
-  }
-
-  @discardableResult
-  func registerNotifyProc(
-    _ notifyProc: NotifyProc,
-    for eventType: SLSEventType,
-    context: UnsafeMutableRawPointer?
-  ) -> CGError {
-    return slsRegisterNotifyProc(notifyProc, eventType.rawValue, context)
-  }
-
-  @discardableResult
-  func removeNotifyProc(
-    _ notifyProc: NotifyProc,
-    for eventType: SLSEventType,
-    context: UnsafeMutableRawPointer?
-  ) -> CGError {
-    return slsRemoveNotifyProc(notifyProc, eventType.rawValue, context)
-  }
-
-  @discardableResult
-  func setFrontProcess(
-    _ processSerialNumber: ProcessSerialNumber,
-    windowID: CGWindowID,
-    options: CPSSetFrontProcessOptions
-  ) -> CGError {
-    var processSerialNumber = processSerialNumber
-    return _slpsSetFrontProcessWithOptions(&processSerialNumber, windowID, options.rawValue)
-  }
-
-  @discardableResult
-  func postEvent(_ eventRecord: SLPSEventRecord, to processSerialNumber: ProcessSerialNumber) -> CGError {
-    var eventRecord = eventRecord
-    var processSerialNumber = processSerialNumber
-
-    return eventRecord.bytes.withUnsafeMutableBufferPointer { buffer in
-      slpsPostEventRecordTo(&processSerialNumber, buffer.baseAddress!)
+      )?.takeRetainedValue() as? [CGImage],
+      let image = images.first
+    else {
+      throw .failedToCaptureScreen
     }
+
+    return image
   }
 
   private func windowQueryIterator(for windowIDs: [CGWindowID], using connection: Connection?) -> CFTypeRef? {

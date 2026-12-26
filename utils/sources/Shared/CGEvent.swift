@@ -18,6 +18,7 @@ extension CGEventFlags {
 }
 
 extension CGEventType {
+  static let systemDefined = CGEventType(rawValue: 14)!
   static let gesture = CGEventType(rawValue: 29)!
   static let dockControl = CGEventType(rawValue: 30)!
 }
@@ -135,5 +136,30 @@ extension CGEvent {
   var gestureZoomValue: Double {
     get { getDoubleValueField(.gestureZoomValue) }
     set { self.setDoubleValueField(.gestureZoomValue, value: newValue) }
+  }
+}
+
+struct KeyStroke {
+  private let keyDownEvent: CGEvent
+  private let keyUpEvent: CGEvent
+
+  init?(keyCode: CGKeyCode, modifierFlags: CGEventFlags) {
+    guard
+      let keyDownEvent = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true),
+      let keyUpEvent = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: false)
+    else {
+      return nil
+    }
+
+    keyDownEvent.flags = modifierFlags
+    keyUpEvent.flags = modifierFlags
+
+    self.keyDownEvent = keyDownEvent
+    self.keyUpEvent = keyUpEvent
+  }
+
+  func post(tap tapLocation: CGEventTapLocation) {
+    keyDownEvent.post(tap: tapLocation)
+    keyUpEvent.post(tap: tapLocation)
   }
 }

@@ -2,7 +2,7 @@
 
 # @raycast.title Toggle Space Indicator
 # @raycast.packageName Utilities
-# @raycast.icon icons/toggle-menu-bar-item.png
+# @raycast.icon icons/toggle-hide-menu-bar-items.png
 # @raycast.mode silent
 # @raycast.schemaVersion 1
 

@@ -1,31 +1,5 @@
 local module = {}
 
-function module.getCurrentSpaceIndex(screen)
-  if not screen then
-    return nil, nil
-  end
-
-  local activeSpaceID = hs.spaces.activeSpaceOnScreen(screen)
-
-  if not activeSpaceID then
-    return nil, nil
-  end
-
-  local spacesForScreen = hs.spaces.spacesForScreen(screen)
-
-  if not spacesForScreen then
-    return nil, nil
-  end
-
-  for index, spaceID in ipairs(spacesForScreen) do
-    if spaceID == activeSpaceID then
-      return index, #spacesForScreen
-    end
-  end
-
-  return nil, nil
-end
-
 function module.getAdjustedScreenFrame(screen, topOffset, padding)
   local screenFrame = screen:frame()
   screenFrame.x = screenFrame.x + padding
@@ -180,10 +154,6 @@ function module.createSpaces(numberOfSpaces)
   for _ = spacesCount + 1, numberOfSpaces do
     hs.spaces.addSpaceToScreen(primaryScreen)
   end
-end
-
-function module.triggerSpaceSwitch(command)
-  hs.distributednotifications.post("industries.britown.SwitchToSpace.IPCCommand", nil, { command = tostring(command) })
 end
 
 function module.playAlert(repeatCount, soundNameOrPath)
