@@ -45,6 +45,20 @@ extension AXUIElement {
     return AXUIElementCreateApplication(processIdentifier)
   }
 
+  // Hit-tests the topmost element at `point` (global Quartz coordinates, top-left origin) across all apps.
+  static func element(at point: CGPoint) throws -> AXUIElement? {
+    var element: AXUIElement?
+
+    try AXUIElementCopyElementAtPosition(
+      AXUIElementCreateSystemWide(),
+      Float(point.x),
+      Float(point.y),
+      &element
+    ).throwIfFailed()
+
+    return element
+  }
+
   static func frame(from attributeValues: [NSAccessibility.Attribute: Any]) -> CGRect? {
     guard
       let position = attributeValues[.position],
