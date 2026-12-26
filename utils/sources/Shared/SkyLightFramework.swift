@@ -407,6 +407,7 @@ struct SkyLightFramework: Sendable {
 
   func makeConnection() throws(Error) -> Connection {
     var id: ConnectionID = 0
+
     let error = slsNewConnection(0, &id)
 
     guard error == .success else {
