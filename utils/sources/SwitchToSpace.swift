@@ -430,6 +430,8 @@ private final class SpaceSwitcher: AgentController {
       SpaceDestination.allCases.map { .switchSpace($0) } + SpaceDestination.allCases.map { .moveWindow($0) }
     }
 
+    var launchBehavior: AgentCommandLaunchBehavior { .performAfterLaunch }
+
     var rawValue: String {
       switch self {
       case .switchSpace(let destination): destination.rawValue

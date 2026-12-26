@@ -107,6 +107,12 @@ private struct BatteryStatus: Equatable {
 
 @MainActor
 private final class StatusItemManager: AgentController {
+  enum Command: String, AgentCommand {
+    case toggle
+
+    var launchBehavior: AgentCommandLaunchBehavior { .performAfterLaunch }
+  }
+
   enum Error: Swift.Error, LocalizedError {
     case urgentWarningSoundFileNotFound(path: String)
     case failedToLoadUrgentWarningSoundFile(path: String)
@@ -188,7 +194,7 @@ private final class StatusItemManager: AgentController {
     batteryStatusObservationTask?.cancel()
   }
 
-  func handleCommand(_ command: ToggleAgentCommand) {
+  func handleCommand(_ command: Command) {
     switch command {
     case .toggle: toggleAlwaysVisible()
     }

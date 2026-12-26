@@ -3,7 +3,18 @@
 import AppKit
 import System
 
-protocol AgentCommand: RawRepresentable<String>, CaseIterable, Equatable, Sendable {}
+enum AgentCommandLaunchBehavior: Sendable {
+  case launchOnly
+  case performAfterLaunch
+}
+
+protocol AgentCommand: RawRepresentable<String>, CaseIterable, Equatable, Sendable {
+  var launchBehavior: AgentCommandLaunchBehavior { get }
+}
+
+extension AgentCommand {
+  var launchBehavior: AgentCommandLaunchBehavior { .launchOnly }
+}
 
 enum NoAgentCommand: AgentCommand {
   var rawValue: String {
@@ -76,20 +87,34 @@ enum Agent {
   @MainActor
   private final class AppDelegate<Controller: AgentController>: NSObject, NSApplicationDelegate {
     private let startDate = Date.now
+    private let initialCommand: Controller.Command?
     private let makeController: @MainActor () throws -> Controller
     private var controller: Controller?
 
-    init(makeController: @escaping @MainActor () throws -> Controller) {
+    init(
+      initialCommand: Controller.Command?,
+      makeController: @escaping @MainActor () throws -> Controller
+    ) {
+      self.initialCommand = initialCommand
       self.makeController = makeController
+
       super.init()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+      let controller: Controller
+
       do {
-        self.controller = try makeController()
+        controller = try makeController()
       } catch {
         Log.error(error.localizedDescription)
         exit(EXIT_FAILURE)
+      }
+
+      self.controller = controller
+
+      if let initialCommand {
+        controller.handleCommand(initialCommand)
       }
     }
 
@@ -148,7 +173,18 @@ enum Agent {
       exit(EXIT_FAILURE)
     }
 
+    let initialCommand: Controller.Command?
+
     switch ipcCommand {
+    case .custom(let command):
+      switch command.launchBehavior {
+      case .launchOnly:
+        initialCommand = nil
+
+      case .performAfterLaunch:
+        initialCommand = command
+      }
+
     case .printLog:
       printLogFile(subsystem: subsystem, isRunning: false)
 
@@ -156,9 +192,8 @@ enum Agent {
       FileDescriptor.standardError.writeLine("Not running.")
       exit(EXIT_SUCCESS)
 
-    default:
-      // Any other command (e.g. `toggle`) launches a new instance; the Raycast toggle scripts rely on this.
-      break
+    case nil:
+      initialCommand = nil
     }
 
     if isatty(FileDescriptor.standardOutput.rawValue) == 0 {
@@ -169,7 +204,7 @@ enum Agent {
       }
     }
 
-    let delegate = AppDelegate(makeController: makeController)
+    let delegate = AppDelegate(initialCommand: initialCommand, makeController: makeController)
     let application = NSApplication.shared
     application.delegate = delegate
     application.setActivationPolicy(activationPolicy)
