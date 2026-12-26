@@ -120,9 +120,6 @@ Scripts to automate the setup of a new macOS installation with my preferred sett
       - AI → API Keys → Add API keys
       - Script Commands → Add `~/.dotfiles/raycast` to "Script Folders"
 
-  - RunCat Neo
-    - Settings → General → Turn on "Launch at login"
-
   - VS Code
     - Enable Settings Sync
     - Position Command Center in the center of the window

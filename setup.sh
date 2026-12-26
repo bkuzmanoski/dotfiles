@@ -448,44 +448,6 @@ function set_wallpaper() {
   fi
 }
 
-function install_runcat_runners() {
-  local source_path="$1"
-  local target_path="${HOME}/Library/Containers/com.kyome.Neo.RunCat/Data/Library/Application Support/RunCatNeo"
-  local manifest="${target_path}/CUSTOM_RUNNERS.json"
-
-  local runners_json
-
-  if ! runners_json="$(jq -c '.' "${source_path}/CUSTOM_RUNNERS.json")"; then
-    log --error "Failed to read RunCat runners: ${source_path}/CUSTOM_RUNNERS.json"
-    return 1
-  fi
-
-  mkdir -p "${target_path}"
-
-  local runner_id
-
-  for runner_id in $(jq -r '.[].id' <<<"${runners_json}"); do
-    log --info "Installing RunCat runner: ${runner_id}"
-    rm -rf "${target_path:?}/${runner_id:?}"
-    cp -R "${source_path}/${runner_id}" "${target_path}/${runner_id}"
-  done
-
-  if [[ -s "${manifest}" ]]; then
-    if jq -c --argjson runners "${runners_json}" \
-      '($runners | map(.id)) as $ids | map(select(.id as $id | $ids | index($id) | not)) + $runners' \
-      "${manifest}" >"${manifest}.tmp" 2>/dev/null; then
-      mv -f "${manifest}.tmp" "${manifest}"
-    else
-      log --error "Failed to update RunCat runners manifest: ${manifest}"
-      rm -f "${manifest}.tmp"
-
-      return 1
-    fi
-  else
-    print -r -- "${runners_json}" >"${manifest}"
-  fi
-}
-
 # ======================================================================================================================
 # Install apps and packages
 # ======================================================================================================================
@@ -998,14 +960,6 @@ defaults_write com.kamranahmed.tinyhand interactKey -string "off"
 defaults_write com.kamranahmed.tinyhand loginItemSetUp -bool true
 defaults_write com.kamranahmed.tinyhand shortcut.toggle -dict display -string "⌃⌥⇧⌘H" keyCode -int 4 modifiers -int 6912
 defaults_write com.kamranahmed.tinyhand showToolbar -bool false
-
-if initialize_app com.kyome.Neo.RunCat "${HOME}/Library/Containers/com.kyome.Neo.RunCat"; then
-  install_runcat_runners "${SCRIPT_DIR}/runcat"
-  defaults_write com.kyome.Neo.RunCat HAS_SHOWN_ONBOARDING -bool true
-  defaults_write com.kyome.Neo.RunCat NOTIFIES_NEW_RUNNERS -bool false
-  defaults_write com.kyome.Neo.RunCat RUNNER_ID -string "EC7ED224-A337-428E-8A41-E130FE40DAFD" # Sisyphus (custom runner)
-  defaults_write_json_data com.kyome.Neo.RunCat SYSTEM_METRICS_CONFIGURATION '{"monitorsBattery":false,"monitorsMemory":true,"monitorsNetwork":true,"monitorsStorage":false}'
-fi
 
 defaults_write com.lwouis.alt-tab-macos "NSStatusItem VisibleCC Item-0" -int 0
 defaults_write com.lwouis.alt-tab-macos appearanceStyle -int 2      # Set appearance to "Titles"
