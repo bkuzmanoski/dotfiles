@@ -270,7 +270,7 @@ private struct WindowFocusPerformer: Sendable {
   @concurrent
   func focusWindow(at location: CGPoint, shouldFocus: @MainActor @Sendable (pid_t, CGWindowID) -> Bool) async {
     guard
-      let (targetWindowID, targetProcessIdentifier) = skyLightFramework.findWindow(at: location),
+      let (targetWindowID, targetProcessIdentifier) = skyLightFramework.window(at: location),
       isFocusableWindow(targetWindowID),
       let targetProcessSerialNumber = ProcessSerialNumber(processIdentifier: targetProcessIdentifier)
     else {

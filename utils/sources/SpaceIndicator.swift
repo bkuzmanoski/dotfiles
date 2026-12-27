@@ -113,7 +113,7 @@ private enum SpaceMonitor {
   // dereference freed memory during teardown.
   private static let continuationRegistry = Mutex(ContinuationRegistry())
 
-  private static let notifyProc: SkyLightFramework.NotifyProc = { eventType, data, dataLength, context in
+  private static let notifyProc: SLSNotifyProc = { eventType, data, dataLength, context in
     guard
       let eventType = SLSEventType(rawValue: eventType),
       let context,

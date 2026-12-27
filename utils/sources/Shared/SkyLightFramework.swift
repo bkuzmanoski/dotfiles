@@ -119,8 +119,16 @@ enum SLSEventType: UInt32 {
   case spaceCurrentChanged = 1329
 }
 
+typealias SLSNotifyProc =
+  @convention(c) (
+    _ eventType: UInt32,
+    _ data: UnsafeMutableRawPointer?,
+    _ dataLength: UInt32,
+    _ context: UnsafeMutableRawPointer?
+  ) -> Void
+
 struct SkyLightFramework: Sendable {
-  enum Error: Swift.Error, LocalizedError {
+  enum ConnectionError: Swift.Error, LocalizedError {
     case failedToCreateConnection(CGError)
 
     var errorDescription: String? {
@@ -192,14 +200,6 @@ struct SkyLightFramework: Sendable {
       _ = slsReleaseConnection(id)
     }
   }
-
-  typealias NotifyProc =
-    @convention(c) (
-      _ eventType: UInt32,
-      _ data: UnsafeMutableRawPointer?,
-      _ dataLength: UInt32,
-      _ context: UnsafeMutableRawPointer?
-    ) -> Void
 
   private typealias SLSMainConnectionID = @Sendable @convention(c) () -> ConnectionID
   private typealias SLSNewConnection =
@@ -296,13 +296,13 @@ struct SkyLightFramework: Sendable {
     ) -> CGError
   private typealias SLSRegisterNotifyProc =
     @Sendable @convention(c) (
-      _ proc: NotifyProc,
+      _ proc: SLSNotifyProc,
       _ eventType: UInt32,
       _ context: UnsafeMutableRawPointer?
     ) -> CGError
   private typealias SLSRemoveNotifyProc =
     @Sendable @convention(c) (
-      _ proc: NotifyProc,
+      _ proc: SLSNotifyProc,
       _ eventType: UInt32,
       _ context: UnsafeMutableRawPointer?
     ) -> CGError
@@ -369,7 +369,7 @@ struct SkyLightFramework: Sendable {
   private let slsGetWindowListWithTags: SLSGetWindowListWithTags
   private let slsHWCaptureWindowListInRect: SLSHWCaptureWindowListInRect
 
-  init() throws {
+  init() throws(PrivateFramework.Error) {
     let framework = try PrivateFramework(named: "SkyLight")
     let slsMainConnectionID: SLSMainConnectionID = try framework.symbol(named: "SLSMainConnectionID")
     let windowCaptureExtendedRangeOption: UInt32 = try framework.constant(named: "kSLSCaptureExtendedRange")
@@ -405,7 +405,7 @@ struct SkyLightFramework: Sendable {
     self.slsHWCaptureWindowListInRect = try framework.symbol(named: "SLSHWCaptureWindowListInRect")
   }
 
-  func makeConnection() throws(Error) -> Connection {
+  func makeConnection() throws(ConnectionError) -> Connection {
     var id: ConnectionID = 0
 
     let error = slsNewConnection(0, &id)
@@ -417,7 +417,7 @@ struct SkyLightFramework: Sendable {
     return Connection(id: id, slsReleaseConnection: slsReleaseConnection)
   }
 
-  func findWindow(at point: CGPoint) -> (windowID: CGWindowID, ownerPID: pid_t)? {
+  func window(at point: CGPoint) -> (windowID: CGWindowID, ownerPID: pid_t)? {
     var screenPoint = point
     var windowPoint = CGPoint.zero
     var windowID: CGWindowID = 0
@@ -588,7 +588,7 @@ struct SkyLightFramework: Sendable {
   }
 
   func registerNotifyProc(
-    _ notifyProc: NotifyProc,
+    _ notifyProc: SLSNotifyProc,
     for eventType: SLSEventType,
     context: UnsafeMutableRawPointer?
   ) throws(CGError) {
@@ -596,7 +596,7 @@ struct SkyLightFramework: Sendable {
   }
 
   func removeNotifyProc(
-    _ notifyProc: NotifyProc,
+    _ notifyProc: SLSNotifyProc,
     for eventType: SLSEventType,
     context: UnsafeMutableRawPointer?
   ) throws(CGError) {
