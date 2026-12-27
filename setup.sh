@@ -991,6 +991,19 @@ set_toml_value "${HOME}/.codex/config.toml" desktop mac-menu-bar-enabled false
 
 defaults_write com.peetzweg.opensidecar.mac lowlatency -bool false
 
+quit_app com.raycast.agents
+apply_json_values "${HOME}/Library/Application Support/com.raycast.agents/harness.json" <<-'EOF'
+	{
+	  "settings": {
+	    "backgroundNotificationsEnabled": true,
+	    "commitAttribution": false,
+	    "remoteAccessEnabled": true,
+	    "sendMessageShortcut": "secondary",
+	    "stopResponseShortcut": "modified"
+	  }
+	}
+EOF
+
 defaults_write com.superultra.Homerow auto-activate-mission-control -bool false
 defaults_write com.superultra.Homerow chain-clicks -bool true
 defaults_write com.superultra.Homerow non-search-shortcut -string "⌥⇧Space"

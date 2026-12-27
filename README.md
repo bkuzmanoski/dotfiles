@@ -120,6 +120,11 @@ Scripts to automate the setup of a new macOS installation with my preferred sett
       - AI → API Keys → Add API keys
       - Script Commands → Add `~/.dotfiles/raycast` to "Script Folders"
 
+  - Raycast Agents
+    - Set up MCP connectors: Cloudflare, GitHub, Notion, Raycast, Sentry
+    - Connect to Google Chrome
+    - Settings → Remote Access → Pair iPhone
+
   - VS Code
     - Enable Settings Sync
     - Position Command Center in the center of the window
