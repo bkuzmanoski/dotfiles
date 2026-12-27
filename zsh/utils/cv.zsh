@@ -20,7 +20,7 @@ function cv() {
   setopt localoptions extendedglob
 
   if ! command -v ffmpeg >/dev/null; then
-    print -u2 -P "%Bffmpeg%b is not installed. Install with: brew install ffmpeg"
+    print -u2 -P "%Bffmpeg%b is not installed."
     return 1
   fi
 

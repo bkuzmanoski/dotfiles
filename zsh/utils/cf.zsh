@@ -11,7 +11,7 @@ function cf() {
   }
 
   if ! command -v rg >/dev/null; then
-    print -u2 -P "%Brg%b is not installed. Install with: brew install ripgrep"
+    print -u2 -P "%Brg%b is not installed."
     return 1
   fi
 

@@ -25,25 +25,17 @@ function ci() {
   }
 
   local missing_tools=()
-  local install_instructions=()
 
   if ! command -v magick >/dev/null; then
-    missing_tools+=("magick")
-    install_instructions+=("%Bmagick%b: brew install imagemagick")
+    missing_tools+=("%Bmagick%b")
   fi
 
   if ! command -v cwebp >/dev/null; then
-    missing_tools+=("cwebp")
-    install_instructions+=("%Bcwebp%b: brew install webp")
+    missing_tools+=("%Bcwebp%b")
   fi
 
   if [[ ${#missing_tools[@]} -gt 0 ]]; then
-    print -u2 "Required tools missing:"
-
-    for instruction in "${install_instructions[@]}"; do
-      print -u2 -P "  - ${instruction}"
-    done
-
+    print -u2 -P "Required tools missing: ${(j:, :)missing_tools}"
     return 1
   fi
 

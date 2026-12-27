@@ -15,25 +15,17 @@ function oi() {
   setopt localoptions extendedglob
 
   local missing_tools=()
-  local install_instructions=()
 
   if ! command -v jpegoptim >/dev/null; then
-    missing_tools+=("jpegoptim")
-    install_instructions+=("%Bjpegoptim%b: brew install jpegoptim")
+    missing_tools+=("%Bjpegoptim%b")
   fi
 
   if ! command -v oxipng >/dev/null; then
-    missing_tools+=("oxipng")
-    install_instructions+=("%Boxipng%b: brew install oxipng")
+    missing_tools+=("%Boxipng%b")
   fi
 
   if [[ ${#missing_tools[@]} -gt 0 ]]; then
-    print -u2 "Required tools missing:"
-
-    for instruction in "${install_instructions[@]}"; do
-      print -u2 -P "  - ${instruction}"
-    done
-
+    print -u2 -P "Required tools missing: ${(j:, :)missing_tools}"
     return 1
   fi
 
