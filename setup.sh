@@ -955,6 +955,20 @@ defaults_write com.kamranahmed.tinyhand loginItemSetUp -bool true
 defaults_write com.kamranahmed.tinyhand shortcut.toggle -dict display -string "⌃⌥⇧⌘H" keyCode -int 4 modifiers -int 6912
 defaults_write com.kamranahmed.tinyhand showToolbar -bool false
 
+if initialize_app com.localsr.desktop.next "${HOME}/Library/Application Support/LocalSR/next/settings.json"; then
+  apply_json_values "${HOME}/Library/Application Support/LocalSR/next/settings.json" <<-'EOF'
+		{
+		  "ui": {
+		    "anonymous_update_count": false,
+		    "appearance": "system",
+		    "crash_reports": false,
+		    "privacy_choice_made": true,
+		    "show_in_menu_bar": false
+		  }
+		}
+	EOF
+fi
+
 defaults_write com.lwouis.alt-tab-macos "NSStatusItem VisibleCC Item-0" -int 0
 defaults_write com.lwouis.alt-tab-macos appearanceStyle -int 2      # Set appearance to "Titles"
 defaults_write com.lwouis.alt-tab-macos appearanceVisibility -int 1 # Set appearance visibility to "High"
