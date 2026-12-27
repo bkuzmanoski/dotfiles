@@ -36,6 +36,11 @@ brew "xcode-build-server"
 brew "xcodegen"
 brew "zoxide"
 
+# `brew bundle` uses the latest Homebrew Python for uv tools, while rembg only supports <3.15. After the initial
+# install, `uv "rembg[cli,cpu]"` keeps it upgraded via `brewup`.
+brew "python@3.14", postinstall: "${HOMEBREW_PREFIX}/bin/uv tool install --python ${HOMEBREW_PREFIX}/opt/python@3.14/bin/python3.14 'rembg[cli,cpu]'"
+uv "rembg[cli,cpu]"
+
 cask "1password-cli"
 cask "1password"
 cask "affinity"
@@ -48,6 +53,7 @@ cask "archaeology"
 cask "asset-catalog-tinkerer"
 cask "audacity"
 cask "blender"
+cask "chatgpt"
 cask "claude-code@latest"
 cask "claude"
 cask "cleanshot"
@@ -58,12 +64,12 @@ cask "firefox"
 cask "ghostty"
 cask "google-chrome"
 cask "google-gemini"
-cask "chatgpt"
 cask "hammerspoon"
 cask "homerow"
 cask "iina"
 cask "key-codes"
 cask "lm-studio"
+cask "localsr"
 cask "lumarylabsllc/tap/lumary-audio", trusted: true
 cask "lumarylabsllc/tap/lumary-cam", trusted: true
 cask "mitmproxy"

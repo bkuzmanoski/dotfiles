@@ -1,4 +1,6 @@
 .local/
+bin/*
+!bin/shellcheck
 hammerspoon/Spoons/
 utils/bin/
 zsh/plugins/
