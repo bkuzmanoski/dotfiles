@@ -28,6 +28,11 @@ private enum SLSSpaceType: Int {
   case user = 0
 }
 
+enum SLSMenuAppearanceTheme: UInt32 {
+  case light = 0 // Dark menu bar text.
+  case dark = 1 // White menu bar text.
+}
+
 struct CPSSetFrontProcessOptions: OptionSet {
   let rawValue: UInt32
 
@@ -111,6 +116,7 @@ struct SLPSEventRecord {
 }
 
 enum SLSEventType: UInt32 {
+  case menuBarAppearanceChanged = 828
   case packagesStatusBarSpaceChanged = 1308
   case spaceWindowCreated = 1325
   case spaceWindowDestroyed = 1326
@@ -175,7 +181,7 @@ struct SkyLightFramework: Sendable {
   //   `SLSConnectionGetPID`, `SLSGetWindowLevel`, `SLSCopyAssociatedWindows`, `SLSCopyManagedDisplaySpaces`,
   //   `SLSCopyManagedDisplayForWindow`, `SLSCopySpacesForWindows`, `SLSGetWindowCount`, `SLSGetWindowListWithTags`,
   //   `_SLPSGetFrontProcess`, `_SLPSSetFrontProcessWithOptions`, `SLPSPostEventRecordTo`, `SLSRegisterNotifyProc`,
-  //   `SLSRemoveNotifyProc`, `SLSSpaceSetFrontPSN`.
+  //   `SLSRemoveNotifyProc`, `SLSSpaceSetFrontPSN`, `SLSGetMenuAppearanceThemeOnSpace`.
   // - Synchronizes the given connection: `SLSWindowQueryWindows` (`windowTags(for:using:)`,
   //   `parentWindowIDs(for:using:)`) and
   //   `SLSHWCaptureWindowListInRect` (`captureScreen(in:excludingWindows:using:)`), which also synchronizes the main
@@ -274,6 +280,7 @@ struct SkyLightFramework: Sendable {
       _ spaceMask: CInt,
       _ windowIDs: CFArray
     ) -> Unmanaged<CFArray>?
+  private typealias SLSGetMenuAppearanceThemeOnSpace = @Sendable @convention(c) (_ spaceID: SpaceID) -> UInt32
   private typealias SLSSpaceSetFrontPSN =
     @Sendable @convention(c) (
       _ connectionID: ConnectionID,
@@ -357,6 +364,7 @@ struct SkyLightFramework: Sendable {
   private let slsCopyManagedDisplaySpaces: SLSCopyManagedDisplaySpaces
   private let slsCopyManagedDisplayForWindow: SLSCopyManagedDisplayForWindow
   private let slsCopySpacesForWindows: SLSCopySpacesForWindows
+  private let slsGetMenuAppearanceThemeOnSpace: SLSGetMenuAppearanceThemeOnSpace
   private let slsSpaceSetFrontPSN: SLSSpaceSetFrontPSN
   // swift-format-ignore: NoLeadingUnderscores
   private let _slpsGetFrontProcess: _SLPSGetFrontProcess
@@ -394,6 +402,7 @@ struct SkyLightFramework: Sendable {
     self.slsCopyManagedDisplaySpaces = try framework.symbol(named: "SLSCopyManagedDisplaySpaces")
     self.slsCopyManagedDisplayForWindow = try framework.symbol(named: "SLSCopyManagedDisplayForWindow")
     self.slsCopySpacesForWindows = try framework.symbol(named: "SLSCopySpacesForWindows")
+    self.slsGetMenuAppearanceThemeOnSpace = try framework.symbol(named: "SLSGetMenuAppearanceThemeOnSpace")
     self.slsSpaceSetFrontPSN = try framework.symbol(named: "SLSSpaceSetFrontPSN")
     self._slpsGetFrontProcess = try framework.symbol(named: "_SLPSGetFrontProcess")
     self._slpsSetFrontProcessWithOptions = try framework.symbol(named: "_SLPSSetFrontProcessWithOptions")
@@ -536,7 +545,11 @@ struct SkyLightFramework: Sendable {
         displayIdentifier: displayIdentifier,
         spaces: spacesInfo.compactMap { spaceInfo in
           (spaceInfo["id64"] as? SpaceID).map {
-            ManagedSpace(id: $0, isUserSpace: spaceInfo["type"] as? Int == SLSSpaceType.user.rawValue)
+            ManagedSpace(
+              id: $0,
+              uuid: spaceInfo["uuid"] as? String,
+              isUserSpace: spaceInfo["type"] as? Int == SLSSpaceType.user.rawValue
+            )
           }
         },
         currentSpaceID: currentSpaceInfo?["id64"] as? SpaceID
@@ -549,7 +562,7 @@ struct SkyLightFramework: Sendable {
   }
 
   func displaySpaces(for displayIdentifier: DisplayIdentifier) -> DisplaySpaces? {
-    return displaySpaces(forDisplay: displayIdentifier).first { $0.displayIdentifier == displayIdentifier }
+    return displaySpaces(forDisplay: displayIdentifier).displaySpaces(for: displayIdentifier)
   }
 
   func displayIdentifier(forWindow windowID: CGWindowID) -> DisplayIdentifier? {
@@ -562,6 +575,12 @@ struct SkyLightFramework: Sendable {
       mask.rawValue,
       [windowID] as CFArray
     )?.takeRetainedValue() as? [SpaceID]
+  }
+
+  // Updated only while the space is visible. The window server falls back to a global theme if the space does not
+  // exist, so only pass spaces returned by `displaySpaces`.
+  func menuBarAppearanceTheme(onSpace spaceID: SpaceID) -> SLSMenuAppearanceTheme? {
+    return SLSMenuAppearanceTheme(rawValue: slsGetMenuAppearanceThemeOnSpace(spaceID))
   }
 
   // Sets the process that macOS activates when switching to a space.

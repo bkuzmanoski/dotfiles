@@ -1,8 +1,7 @@
-// Shared: Agent CGError DisplaySpaces Log NotificationCenter NSRunningApplication NSScreen NSStatusItem
+// Shared: Agent DisplaySpaces Log NotificationCenter NSRunningApplication NSScreen NSStatusItem SkyLightEventMonitor
 // Shared: SkyLightFramework WindowInfo
 
 import SwiftUI
-import Synchronization
 import UniformTypeIdentifiers
 
 private enum Configuration {
@@ -47,60 +46,14 @@ private struct TrackedWindow: Hashable {
   let spaceID: SpaceID
 }
 
-private enum SpaceMonitor {
-  enum Error: Swift.Error, LocalizedError {
-    case failedToRegisterForNotifications(eventType: SLSEventType, underlyingError: CGError)
+private enum SpaceEvent {
+  case spacesChanged
+  case mainScreenChanged
+  case currentSpaceChanged(spaceID: SpaceID)
+  case windowAdded(windowID: CGWindowID, spaceID: SpaceID)
+  case windowRemoved(windowID: CGWindowID, spaceID: SpaceID)
 
-    var errorDescription: String? {
-      switch self {
-      case .failedToRegisterForNotifications(let eventType, let underlyingError):
-        "Failed to register for '\(eventType)' notifications: \(underlyingError.localizedDescription)"
-      }
-    }
-  }
-
-  enum Event: Sendable {
-    case spacesChanged
-    case mainScreenChanged
-    case currentSpaceChanged(spaceID: SpaceID)
-    case windowAdded(windowID: CGWindowID, spaceID: SpaceID)
-    case windowRemoved(windowID: CGWindowID, spaceID: SpaceID)
-  }
-
-  struct Subscription: ~Copyable {
-    let events: AsyncStream<Event>
-
-    private let token: Int
-    private let skyLightFramework: SkyLightFramework
-
-    fileprivate init(events: AsyncStream<Event>, token: Int, skyLightFramework: SkyLightFramework) {
-      self.events = events
-      self.token = token
-      self.skyLightFramework = skyLightFramework
-    }
-
-    deinit {
-      let continuation = continuationRegistry.withLock { $0.continuations.removeValue(forKey: token) }
-
-      unregisterNotifyProc(
-        for: eventTypes,
-        context: UnsafeMutableRawPointer(bitPattern: token),
-        using: skyLightFramework
-      )
-      continuation?.finish()
-    }
-
-    consuming func invalidate() {
-      _ = consume self
-    }
-  }
-
-  private struct ContinuationRegistry {
-    var nextToken = 1
-    var continuations: [Int: AsyncStream<Event>.Continuation] = [:]
-  }
-
-  private static let eventTypes: [SLSEventType] = [
+  static let eventTypes: Set<SLSEventType> = [
     .packagesStatusBarSpaceChanged,
     .spaceWindowCreated,
     .spaceWindowDestroyed,
@@ -109,96 +62,40 @@ private enum SpaceMonitor {
     .spaceCurrentChanged
   ]
 
-  // Pass an integer token instead of a raw heap pointer so an in-flight SkyLight callback on another thread can never
-  // dereference freed memory during teardown.
-  private static let continuationRegistry = Mutex(ContinuationRegistry())
-
-  private static let notifyProc: SLSNotifyProc = { eventType, data, dataLength, context in
-    guard
-      let eventType = SLSEventType(rawValue: eventType),
-      let context,
-      let event = event(for: eventType, data: data, dataLength: dataLength)
-    else {
-      return
-    }
-
-    let continuation = continuationRegistry.withLock { $0.continuations[Int(bitPattern: context)] }
-    continuation?.yield(event)
-  }
-
-  @MainActor
-  static func subscribe(using skyLightFramework: SkyLightFramework) throws(Error) -> Subscription {
-    let (stream, continuation) = AsyncStream.makeStream(of: Event.self)
-    let token = continuationRegistry.withLock { registry in
-      let token = registry.nextToken
-      registry.nextToken += 1
-      registry.continuations[token] = continuation
-
-      return token
-    }
-    let context = UnsafeMutableRawPointer(bitPattern: token)
-
-    var registeredEventTypes: [SLSEventType] = []
-
-    for eventType in eventTypes {
-      do {
-        try skyLightFramework.registerNotifyProc(notifyProc, for: eventType, context: context)
-      } catch {
-        continuationRegistry.withLock { $0.continuations[token] = nil }
-        unregisterNotifyProc(for: registeredEventTypes, context: context, using: skyLightFramework)
-        throw .failedToRegisterForNotifications(eventType: eventType, underlyingError: error)
-      }
-
-      registeredEventTypes.append(eventType)
-    }
-
-    return Subscription(events: stream, token: token, skyLightFramework: skyLightFramework)
-  }
-
-  private static func unregisterNotifyProc(
-    for eventTypes: [SLSEventType],
-    context: UnsafeMutableRawPointer?,
-    using skyLightFramework: SkyLightFramework
-  ) {
-    for eventType in eventTypes {
-      try? skyLightFramework.removeNotifyProc(notifyProc, for: eventType, context: context)
-    }
-  }
-
-  private static func event(
-    for eventType: SLSEventType,
-    data: UnsafeMutableRawPointer?,
-    dataLength: UInt32
-  ) -> Event? {
-    switch eventType {
+  init?(_ event: SkyLightEvent) {
+    switch event.type {
     case .packagesStatusBarSpaceChanged:
-      return .mainScreenChanged
+      self = .mainScreenChanged
 
     case .spaceWindowCreated, .spaceWindowDestroyed:
-      guard let data, dataLength >= MemoryLayout<SpaceID>.size + MemoryLayout<CGWindowID>.size else {
-        return nil
-      }
-
-      let spaceID = data.load(as: SpaceID.self)
-      let windowID = data.load(fromByteOffset: MemoryLayout<SpaceID>.size, as: CGWindowID.self)
-
-      return eventType == .spaceWindowCreated
-        ? .windowAdded(windowID: windowID, spaceID: spaceID)
-        : .windowRemoved(windowID: windowID, spaceID: spaceID)
-
-    case .spaceCreated, .spaceDestroyed:
-      return .spacesChanged
-
-    case .spaceCurrentChanged:
       guard
-        let data,
-        dataLength >= MemoryLayout<SpaceID>.size + MemoryLayout<UInt8>.size,
-        data.load(fromByteOffset: MemoryLayout<SpaceID>.size, as: UInt8.self) != 0
+        let spaceID = event.load(as: SpaceID.self),
+        let windowID = event.load(fromByteOffset: MemoryLayout<SpaceID>.size, as: CGWindowID.self)
       else {
         return nil
       }
 
-      return .currentSpaceChanged(spaceID: data.load(as: SpaceID.self))
+      self =
+        event.type == .spaceWindowCreated
+        ? .windowAdded(windowID: windowID, spaceID: spaceID)
+        : .windowRemoved(windowID: windowID, spaceID: spaceID)
+
+    case .spaceCreated, .spaceDestroyed:
+      self = .spacesChanged
+
+    case .spaceCurrentChanged:
+      guard
+        let spaceID = event.load(as: SpaceID.self),
+        let currentFlag = event.load(fromByteOffset: MemoryLayout<SpaceID>.size, as: UInt8.self),
+        currentFlag != 0
+      else {
+        return nil
+      }
+
+      self = .currentSpaceChanged(spaceID: spaceID)
+
+    case .menuBarAppearanceChanged:
+      return nil
     }
   }
 }
@@ -208,7 +105,7 @@ private enum SpaceMonitor {
 private final class SpaceIndicatorModel {
   private struct ActiveState: ~Copyable {
     let observationTasks: [Task<Void, Never>]
-    let spaceMonitorSubscription: SpaceMonitor.Subscription
+    let skyLightEventSubscription: SkyLightEventMonitor.Subscription
 
     deinit {
       for task in observationTasks {
@@ -230,7 +127,7 @@ private final class SpaceIndicatorModel {
   var mainScreenSpaces: [Space] {
     guard
       let mainScreenDisplayIdentifier,
-      let mainScreenDisplaySpaces = displaySpaces[mainScreenDisplayIdentifier]
+      let mainScreenDisplaySpaces = displaySpaces.values.displaySpaces(for: mainScreenDisplayIdentifier)
     else {
       return []
     }
@@ -247,21 +144,25 @@ private final class SpaceIndicatorModel {
     }
   }
 
+  private static let refreshDelay: Duration = .milliseconds(100)
+
   private let skyLightFramework: SkyLightFramework
   @ObservationIgnored private var activeState: ActiveState?
   @ObservationIgnored private var refreshTask: Task<Void, Never>?
 
-  init(spaceMonitorSubscription: consuming SpaceMonitor.Subscription, skyLightFramework: SkyLightFramework) {
+  init(skyLightEventSubscription: consuming SkyLightEventMonitor.Subscription, skyLightFramework: SkyLightFramework) {
     self.skyLightFramework = skyLightFramework
 
     let observationTasks = [
-      Task { [weak self, spaceEvents = spaceMonitorSubscription.events] in
-        for await event in spaceEvents {
+      Task { [weak self, skyLightEvents = skyLightEventSubscription.events] in
+        for await skyLightEvent in skyLightEvents {
           guard let self else {
             break
           }
 
-          handleSpaceEvent(event)
+          if let spaceEvent = SpaceEvent(skyLightEvent) {
+            handleSpaceEvent(spaceEvent)
+          }
         }
       },
       NSWorkspace.shared.notificationCenter.observe(
@@ -282,7 +183,7 @@ private final class SpaceIndicatorModel {
 
     self.activeState = ActiveState(
       observationTasks: observationTasks,
-      spaceMonitorSubscription: spaceMonitorSubscription
+      skyLightEventSubscription: skyLightEventSubscription
     )
 
     scheduleRefresh()
@@ -373,7 +274,7 @@ private final class SpaceIndicatorModel {
     return lines
   }
 
-  private func handleSpaceEvent(_ event: SpaceMonitor.Event) {
+  private func handleSpaceEvent(_ event: SpaceEvent) {
     guard activeState != nil else {
       return
     }
@@ -466,7 +367,7 @@ private final class SpaceIndicatorModel {
 
     refreshTask?.cancel()
     self.refreshTask = Task { [weak self] in
-      try? await Task.sleep(for: .milliseconds(100))
+      try? await Task.sleep(for: Self.refreshDelay)
 
       guard !Task.isCancelled, let self else {
         return
@@ -557,8 +458,6 @@ private struct SpaceIndicatorView: View {
     static let cutoutMaskCornerRadius: CGFloat = (cutoutMaskSize * cornerRatio) + (overlapGap / 2)
   }
 
-  private static let drawingGroupInset: CGFloat = 4.0
-
   let model: SpaceIndicatorModel
   let onWidthChange: (CGFloat) -> Void
 
@@ -613,6 +512,8 @@ private struct SpaceIndicatorView: View {
       onWidthChange(newWidth)
     }
   }
+
+  private static let drawingGroupInset: CGFloat = 4.0
 }
 
 private final class PassthroughHostingView<Content: View>: NSHostingView<Content> {
@@ -713,7 +614,10 @@ enum SpaceIndicator {
     Agent.run(subsystem: Configuration.subsystem, activationPolicy: .accessory) {
       let skyLightFramework = try SkyLightFramework()
       let spaceIndicatorModel = SpaceIndicatorModel(
-        spaceMonitorSubscription: try SpaceMonitor.subscribe(using: skyLightFramework),
+        skyLightEventSubscription: try SkyLightEventMonitor.subscribe(
+          to: SpaceEvent.eventTypes,
+          using: skyLightFramework
+        ),
         skyLightFramework: skyLightFramework
       )
 

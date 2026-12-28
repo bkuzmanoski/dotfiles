@@ -17,14 +17,14 @@ private enum ScrollDirection {
 
   static let didChangeNotification = Notification.Name("SwipeScrollDirectionDidChangeNotification")
 
-  static var current: ScrollDirection {
+  private static let preferenceKey = "com.apple.swipescrolldirection"
+
+  static func current() -> ScrollDirection {
     CFPreferencesAppSynchronize(kCFPreferencesAnyApplication)
     return CFPreferencesCopyAppValue(preferenceKey as CFString, kCFPreferencesAnyApplication) as? Bool ?? true
       ? .natural
       : .classic
   }
-
-  private static let preferenceKey = "com.apple.swipescrolldirection"
 }
 
 private struct IOFixedPoint: RawRepresentable {
@@ -484,7 +484,7 @@ private final class SpaceSwitcher: AgentController {
   private static let maximumWaitForFocusChange: Duration = .milliseconds(500)
 
   private let skyLightFramework: SkyLightFramework
-  private var scrollDirection: ScrollDirection = .current
+  private var scrollDirection: ScrollDirection = .current()
   private var scrollDirectionObservationTask: Task<Void, Never>?
   private var transitionSession: TransitionSession?
   // Must outlive `transitionSession` so a subsequent session still waits for macOS to finish activating the previous
@@ -510,7 +510,7 @@ private final class SpaceSwitcher: AgentController {
       ScrollDirection.didChangeNotification,
       for: self
     ) { spaceSwitcher in
-      spaceSwitcher.scrollDirection = .current
+      spaceSwitcher.scrollDirection = .current()
     }
 
     DockWindowDrag.endOrphanedDrag()
@@ -631,7 +631,7 @@ private final class SpaceSwitcher: AgentController {
     let allDisplaySpaces = skyLightFramework.displaySpaces()
 
     guard
-      let displaySpaces = allDisplaySpaces.first(where: { $0.displayIdentifier == displayIdentifier }),
+      let displaySpaces = allDisplaySpaces.displaySpaces(for: displayIdentifier),
       let currentSpaceID = displaySpaces.currentSpaceID
     else {
       return nil
@@ -692,7 +692,8 @@ private final class SpaceSwitcher: AgentController {
   ) throws(SpaceTransition.Error) -> Bool {
     guard
       !isWindowManagerOverlaySuppressingDockSwipes,
-      NSScreen.screenContainingMouse?.displayIdentifier == displaySpaces.displayIdentifier,
+      let mouseDisplayIdentifier = NSScreen.screenContainingMouse?.displayIdentifier,
+      displaySpaces.applies(to: mouseDisplayIdentifier),
       let currentSpaceIndex = displaySpaces.spaceIDs.firstIndex(of: currentSpaceID),
       let targetSpaceIndex = displaySpaces.spaceIDs.firstIndex(of: targetSpaceID)
     else {

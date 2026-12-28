@@ -16,8 +16,8 @@ extension NSScreen {
     return CFUUIDCreateString(nil, uuid) as DisplayIdentifier
   }
 
-  // Cocoa coordinates (bottom-left origin) relative to `frame.origin`.
-  var localVisibleFrame: CGRect { visibleFrame.offsetBy(dx: -frame.minX, dy: -frame.minY) }
+  // Zero when the menu bar auto-hides.
+  var menuBarHeight: CGFloat { (frame.maxY - visibleFrame.maxY).clamped(to: 0...frame.height) }
 
   // Cocoa coordinates (bottom-left origin)  relative to `frame.origin` (independent of whether auxiliary areas use
   // global or local coordinates).
@@ -37,6 +37,9 @@ extension NSScreen {
       height: leftArea.height
     )
   }
+
+  // Cocoa coordinates (bottom-left origin) relative to `frame.origin`.
+  var localVisibleFrame: CGRect { visibleFrame.offsetBy(dx: -frame.minX, dy: -frame.minY) }
 
   static func screen(containing point: CGPoint) -> NSScreen? {
     return screens.first { NSMouseInRect(point, $0.frame, false) }

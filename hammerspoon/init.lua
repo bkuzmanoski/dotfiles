@@ -36,6 +36,7 @@ hs.execute("${HOME}/.dotfiles/utils/run_util.sh --background --normal-priority F
 hs.execute("${HOME}/.dotfiles/utils/run_util.sh --background --normal-priority FocusFollowsMouse")
 hs.execute("${HOME}/.dotfiles/utils/run_util.sh --background HideMenuBarItems")
 hs.execute("${HOME}/.dotfiles/utils/run_util.sh --background --normal-priority LineDeleteShim")
+hs.execute("${HOME}/.dotfiles/utils/run_util.sh --background --efficiency MenuBarMask")
 hs.execute("${HOME}/.dotfiles/utils/run_util.sh --background --normal-priority RightCommandHotkeys")
 hs.execute("${HOME}/.dotfiles/utils/run_util.sh --background --normal-priority ScrollToZoom")
 hs.execute("${HOME}/.dotfiles/utils/run_util.sh --background SpaceIndicator")

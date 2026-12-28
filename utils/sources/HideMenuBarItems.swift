@@ -151,21 +151,6 @@ private struct MenuBarClientCoreFramework {
 }
 
 private enum MenuBarAgentPositionStore {
-  enum Error: Swift.Error, LocalizedError {
-    case permissionDenied(path: String)
-    case notReadable(path: String, underlyingError: any Swift.Error)
-
-    var errorDescription: String? {
-      switch self {
-      case .permissionDenied(let path):
-        "MenuBarAgent preferences not readable at '\(path)' (Full Disk Access not granted)."
-
-      case .notReadable(let path, let underlyingError):
-        "Failed to read MenuBarAgent preferences at '\(path)': \(underlyingError.localizedDescription)"
-      }
-    }
-  }
-
   enum PositionUpdateResult {
     case unchanged
     case updated
@@ -186,23 +171,6 @@ private enum MenuBarAgentPositionStore {
   private static let preferencesPath = preferencesURL.path(percentEncoded: false)
   private static let positionsKey = "TrailingItemPreferredPositions"
   private static let positionTolerance = 0.001
-
-  static func ensureAccessible() throws(Error) {
-    do {
-      try FileDescriptor.open(FilePath(preferencesPath), .readOnly).close()
-
-    } catch Errno.noSuchFileOrDirectory {
-      // MenuBarAgent may not have written the file yet; `position(ofStatusItemWithAutosaveName:)` handles its absence
-      // gracefully.
-      return
-
-    } catch Errno.notPermitted, Errno.permissionDenied {
-      throw .permissionDenied(path: preferencesPath)
-
-    } catch {
-      throw .notReadable(path: preferencesPath, underlyingError: error)
-    }
-  }
 
   static func position(ofStatusItemWithAutosaveName autosaveName: String) -> Double? {
     return positionsTable()?[positionKey(forAutosaveName: autosaveName)] as? Double
@@ -2179,7 +2147,7 @@ private final class MenuBarItemVisibilityController: AgentController {
     }
 
     try Permission.systemAndAppProtectionOverride.ensureGranted()
-    try MenuBarAgentPositionStore.ensureAccessible()
+    try Permission.fullDiskAccess.ensureGranted() // Required by `MenuBarAgentPositionStore`.
 
     let skyLightFramework = try SkyLightFramework()
     let menuBarClientCoreFramework = shouldSuppressLiveActivityItems ? try MenuBarClientCoreFramework() : nil
@@ -2320,6 +2288,8 @@ private final class MenuBarItemVisibilityController: AgentController {
     let targetWidths = appliedStatusItemLayout?.statusItemWidths.rightToLeft ?? []
 
     var lines = [
+      Permission.systemAndAppProtectionOverride.diagnosticLine,
+      Permission.fullDiskAccess.diagnosticLine,
       "Screens have separate spaces: \(NSScreen.screensHaveSeparateSpaces)",
       "Hiding menu bar items: \(hidingSession != nil)",
       "Live Activity item suppression: \(liveActivityItemSuppressionDescription)",

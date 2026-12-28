@@ -434,17 +434,10 @@ function add_app_to_dock() {
 }
 
 function set_wallpaper() {
-  if [[ -f "$1" ]]; then
-    local escaped_path
-    escaped_path="$(print "$1" | sed 's/"/\\"/g')"
+  log --info "Setting wallpaper: $1"
 
-    log --info "Setting wallpaper: $1"
-
-    if ! osascript -e "tell application \"System Events\" to tell every desktop to set picture to \"${escaped_path}\""; then
-      log --warning "Failed to set wallpaper"
-    fi
-  else
-    log --warning "Wallpaper file not found"
+  if ! "${SCRIPT_DIR}/utils/run_util.sh" SetWallpaper "$1"; then
+    log --error "Failed to set wallpaper"
   fi
 }
 
@@ -1050,6 +1043,16 @@ defaults_write_json_data pl.maketheweb.cleanshotx LAVArecordVideo '{"carbonKey":
 defaults_write_json_data pl.maketheweb.cleanshotx LAVAtakeArea '{"carbonKey":19,"carbonModifiers":768}'          # Set "Capture Area" shortcut to ⇧⌘2
 defaults_write_json_data pl.maketheweb.cleanshotx LAVAtakeFullscreen '{"carbonKey":18,"carbonModifiers":768}'    # Set "Capture Fullscreen" shortcut to ⇧⌘1
 defaults_write_json_data pl.maketheweb.cleanshotx LAVAtakeOCR '{"carbonKey":21,"carbonModifiers":768}'           # Set "Capture Text" shortcut to ⇧⌘4
+
+# ======================================================================================================================
+# Build utilities
+# ======================================================================================================================
+
+log --info "Building utilities..."
+
+if ! "${SCRIPT_DIR}/utils/run_util.sh" --build-all; then
+  log --error "Failed to build one or more utilities"
+fi
 
 # ======================================================================================================================
 # Finalization
