@@ -531,6 +531,7 @@ fi
 
 readonly -A settings_paths=(
   ["bat"]="${HOME}/.config/bat"
+  ["bin"]="${HOME}/.local/bin"
   ["eza"]="${HOME}/.config/eza"
   ["fd"]="${HOME}/.config/fd"
   ["ghostty"]="${HOME}/.config/ghostty"
